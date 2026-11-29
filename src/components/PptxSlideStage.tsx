@@ -407,7 +407,13 @@ const ChartSvgView: React.FC<{ el: PptxChartElement }> = ({ el }) => {
   const maxVal = Math.max(1, ...allVals, 0);
 
   return (
-    <svg width={w} height={h} viewBox={`0 0 ${w} ${h}`} className="overflow-visible">
+    <svg
+      width={w}
+      height={h}
+      viewBox={`0 0 ${w} ${h}`}
+      className="overflow-visible"
+      style={{ overflow: 'visible' }}
+    >
       <rect x={0} y={0} width={w} height={h} fill="rgba(255,255,255,0.9)" rx={8} />
       {el.title && (
         <text
@@ -591,7 +597,7 @@ const ShapeView: React.FC<{
   const hasParagraphAnims = animStatus && animStatus.paragraphStates.size > 0;
 
   return (
-    <div className="w-full h-full relative">
+    <div style={{ width: '100%', height: '100%', position: 'relative' }}>
       {/* Vector Shape Geometry */}
       {(el.fill.type !== 'none' || el.stroke) && (
         <svg
@@ -599,6 +605,7 @@ const ShapeView: React.FC<{
           height={h}
           viewBox={`0 0 ${w} ${h}`}
           className="absolute inset-0 overflow-visible pointer-events-none"
+          style={{ position: 'absolute', top: 0, left: 0, overflow: 'visible', pointerEvents: 'none' }}
         >
           <defs>
             {el.fill.type === 'gradient' && (

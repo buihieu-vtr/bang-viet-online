@@ -8,7 +8,9 @@ import {
   ChevronLeft,
   ChevronRight,
   Circle,
+  ClipboardPaste,
   Columns2,
+  Crop,
   Diamond,
   Eraser,
   FileText,
@@ -37,10 +39,12 @@ import {
   X,
 } from 'lucide-react';
 import {
+  BBox,
   BoardElement,
   BoardPage,
   EraserMode,
   HighlightMode,
+  ImageItem,
   OsnapSettings,
   PAGE_DIMENSIONS,
   PaperTemplate,
@@ -51,9 +55,22 @@ import {
   StylusSettings,
 } from '../types/inkboard';
 import { PptxDeck, PptxSlide, PptxTransition } from '../types/pptx';
+import { uid } from '../utils/geometry';
 import { isLinearShapeType, OSNAP_META } from '../utils/osnap';
 import { getTemplateColors } from '../utils/renderer';
 import { SPATIAL_SHAPE_CATALOG } from '../utils/geometry3d';
+import {
+  capturePptxStageRegion,
+  cloneVectorElementsForPaste,
+  copyDataUrlToSystemClipboard,
+  detectPptxSlideBgColor,
+  getRegionClipboard,
+  getVectorClipboard,
+  RegionClipboardData,
+  setRegionClipboard,
+  setVectorClipboard,
+  subscribeRegionClipboard,
+} from '../utils/regionCapture';
 import { SpatialShapeIcon } from './SpatialShapeIcon';
 import { ColorPalettePicker } from './ColorPalettePicker';
 import { PptxSlideStage } from './PptxSlideStage';
@@ -80,6 +97,7 @@ interface SlideshowPresenterModalProps {
   onRemoveCustomColor: (hex: string) => void;
   onCommitPageElements: (pageId: string, nextElements: BoardElement[]) => void;
   onSelectActivePage: (pageId: string) => void;
+  onNotify?: (msg: string) => void;
 }
 
 const SHAPE_OPTIONS: { id: ShapeType; label: string; icon: React.ReactNode }[] = [
@@ -229,6 +247,7 @@ export const SlideshowPresenterModal: React.FC<SlideshowPresenterModalProps> = (
   onRemoveCustomColor,
   onCommitPageElements,
   onSelectActivePage,
+  onNotify,
 }) => {
   const slideEntries = useMemo(() => {
     const pptByPageId = new Map<string, PptxSlide>();
@@ -324,8 +343,18 @@ export const SlideshowPresenterModal: React.FC<SlideshowPresenterModalProps> = (
   const mainRowRef = useRef<HTMLDivElement>(null);
   const slidePaneRef = useRef<HTMLDivElement>(null);
   const scratchPaneRef = useRef<HTMLDivElement>(null);
+  const pptxStageWrapRef = useRef<HTMLDivElement>(null);
   const [slideBox, setSlideBox] = useState({ w: 1200, h: 720 });
   const [scratchBox, setScratchBox] = useState({ w: 600, h: 720 });
+  const [hasAppClipboard, setHasAppClipboard] = useState(
+    () => Boolean(getRegionClipboard() || getVectorClipboard())
+  );
+
+  useEffect(() => {
+    return subscribeRegionClipboard(() => {
+      setHasAppClipboard(Boolean(getRegionClipboard() || getVectorClipboard()));
+    });
+  }, []);
 
   // Sync starting slide when opening
   useEffect(() => {
@@ -622,6 +651,140 @@ export const SlideshowPresenterModal: React.FC<SlideshowPresenterModalProps> = (
     [tool, scratchSurface, penColor]
   );
 
+  // Compute rendered slide metrics inside left/center slide pane
+  const slideMetrics = useMemo(() => {
+    const sw = current?.width || 1600;
+    const sh = current?.height || 900;
+    const pad = scratchMode === 'side' ? 10 : 16;
+    const availW = Math.max(200, slideBox.w - pad * 2);
+    const availH = Math.max(160, slideBox.h - pad * 2);
+    const scale = Math.min(availW / sw, availH / sh);
+    return {
+      slideW: sw,
+      slideH: sh,
+      scale,
+      renderedW: Math.max(1, sw * scale),
+      renderedH: Math.max(1, sh * scale),
+    };
+  }, [current, slideBox, scratchMode]);
+
+  // Compute rendered scratchboard metrics (fills pane cleanly at crisp logical resolution)
+  const scratchLogical = { w: 1200, h: 1200 };
+  const scratchMetrics = useMemo(() => {
+    const pad = 10;
+    const availW = Math.max(180, scratchBox.w - pad * 2);
+    const availH = Math.max(180, scratchBox.h - pad * 2);
+    // Keep 1:1 pixel proportion with pane aspect ratio so user gets full height/width writing space!
+    const aspect = availW / availH;
+    const logicalH = 900;
+    const logicalW = Math.max(480, Math.round(logicalH * aspect));
+    return {
+      logicalW,
+      logicalH,
+      renderedW: availW,
+      renderedH: availH,
+    };
+  }, [scratchBox]);
+
+  const pasteClipboardToActiveTarget = useCallback(() => {
+    if (!current) return false;
+    const isScratch = activeTarget === 'scratch' && scratchMode !== 'off';
+    const targetW = isScratch ? scratchMetrics.logicalW || 800 : slideMetrics.slideW;
+    const targetH = isScratch ? scratchMetrics.logicalH || 900 : slideMetrics.slideH;
+
+    const vecClip = getVectorClipboard();
+    if (vecClip && vecClip.length > 0) {
+      const clones = cloneVectorElementsForPaste(vecClip, 24, 24);
+      if (isScratch) {
+        commitScratchElements([...scratchElements, ...clones]);
+        setScratchSelectedIds(clones.map((c) => c.id));
+      } else {
+        commitSlideElements([...current.page.elements, ...clones]);
+        setSlideSelectedIds(clones.map((c) => c.id));
+      }
+      setTool('select');
+      setSelectMode('box');
+      onNotify?.(`Đã dán ${clones.length} đối tượng`);
+      return true;
+    }
+
+    const regClip = getRegionClipboard();
+    if (regClip) {
+      const maxW = targetW * 0.88;
+      const maxH = targetH * 0.88;
+      const ratio = Math.min(1, maxW / Math.max(1, regClip.width), maxH / Math.max(1, regClip.height));
+      const w = Math.max(24, regClip.width * ratio);
+      const h = Math.max(24, regClip.height * ratio);
+      const newImg: ImageItem = {
+        id: uid('img'),
+        type: 'image',
+        x: Math.max(8, (targetW - w) / 2),
+        y: Math.max(8, (targetH - h) / 2),
+        width: w,
+        height: h,
+        rotation: 0,
+        src: regClip.dataUrl,
+        opacity: 1,
+      };
+      if (isScratch) {
+        commitScratchElements([...scratchElements, newImg]);
+        setScratchSelectedIds([newImg.id]);
+      } else {
+        commitSlideElements([...current.page.elements, newImg]);
+        setSlideSelectedIds([newImg.id]);
+      }
+      setTool('select');
+      setSelectMode('box');
+      onNotify?.(`Đã dán ảnh vào ${isScratch ? 'Bảng nháp' : 'Slide'}`);
+      return true;
+    }
+
+    return false;
+  }, [
+    current,
+    activeTarget,
+    scratchMode,
+    scratchMetrics,
+    slideMetrics,
+    scratchElements,
+    commitScratchElements,
+    commitSlideElements,
+    onNotify,
+  ]);
+
+  const handleSendCroppedToScratch = useCallback(
+    (clip: RegionClipboardData) => {
+      if (scratchMode === 'off') {
+        setScratchMode('side');
+      }
+      const targetW = scratchMode !== 'off' ? scratchMetrics.logicalW || 800 : 720;
+      const targetH = scratchMode !== 'off' ? scratchMetrics.logicalH || 900 : 900;
+      const maxW = targetW * 0.86;
+      const maxH = targetH * 0.86;
+      const ratio = Math.min(1, maxW / Math.max(1, clip.width), maxH / Math.max(1, clip.height));
+      const w = Math.max(24, clip.width * ratio);
+      const h = Math.max(24, clip.height * ratio);
+      const newImg: ImageItem = {
+        id: uid('img'),
+        type: 'image',
+        x: Math.max(12, (targetW - w) / 2),
+        y: Math.max(12, Math.min(targetH - h - 12, 56)),
+        width: w,
+        height: h,
+        rotation: 0,
+        src: clip.dataUrl,
+        opacity: 1,
+      };
+      commitScratchElements([...scratchElements, newImg]);
+      setScratchSelectedIds([newImg.id]);
+      setActiveTarget('scratch');
+      setTool('select');
+      setSelectMode('box');
+      onNotify?.('Đã dán vùng ảnh sang Bảng nháp');
+    },
+    [scratchMode, scratchMetrics, scratchElements, commitScratchElements, onNotify]
+  );
+
   // Keyboard shortcuts inside Presenter
   useEffect(() => {
     if (!open) return;
@@ -649,6 +812,53 @@ export const SlideshowPresenterModal: React.FC<SlideshowPresenterModalProps> = (
         e.preventDefault();
         handleRedoActive();
         return;
+      }
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') {
+        const isScratch = activeTarget === 'scratch' && scratchMode !== 'off';
+        const activeSel = isScratch ? scratchSelectedIds : slideSelectedIds;
+        if (activeSel.length > 0) {
+          e.preventDefault();
+          const source = isScratch ? scratchElements : current?.page.elements || [];
+          const sel = source.filter((el) => activeSel.includes(el.id));
+          if (sel.length === 1 && sel[0].type === 'image') {
+            const imgEl = sel[0];
+            void copyDataUrlToSystemClipboard(imgEl.src).then((sys) => {
+              setRegionClipboard({
+                dataUrl: imgEl.src,
+                pngDataUrl: imgEl.src,
+                width: Math.round(Math.abs(imgEl.width)),
+                height: Math.round(Math.abs(imgEl.height)),
+                blobSize: sys.blobSize,
+                createdAt: Date.now(),
+              });
+            });
+          } else {
+            setVectorClipboard(sel);
+          }
+          onNotify?.(`Đã sao chép ${sel.length} mục`);
+          return;
+        }
+      }
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'x') {
+        const isScratch = activeTarget === 'scratch' && scratchMode !== 'off';
+        const activeSel = isScratch ? scratchSelectedIds : slideSelectedIds;
+        if (activeSel.length > 0) {
+          e.preventDefault();
+          const source = isScratch ? scratchElements : current?.page.elements || [];
+          const sel = source.filter((el) => activeSel.includes(el.id));
+          setVectorClipboard(sel);
+          if (isScratch) {
+            commitScratchElements(scratchElements.filter((el) => !activeSel.includes(el.id)));
+            setScratchSelectedIds([]);
+          } else if (current) {
+            commitSlideElements(current.page.elements.filter((el) => !activeSel.includes(el.id)));
+            setSlideSelectedIds([]);
+          }
+          onNotify?.(`Đã cắt ${sel.length} mục`);
+          return;
+        }
       }
 
       if (e.key === 'Delete' || e.key === 'Backspace') {
@@ -700,17 +910,19 @@ export const SlideshowPresenterModal: React.FC<SlideshowPresenterModalProps> = (
         return;
       }
 
-      const k = e.key.toLowerCase();
-      if (k === '1' || k === 'm') setTool('pointer');
-      else if (k === '2' || k === 'v') setTool('select');
-      else if (k === '3' || k === 'p') setTool('pen');
-      else if (k === '4' || k === 'h') setTool('highlighter');
-      else if (k === '5' || k === 'e') setTool('eraser');
-      else if (k === '6' || k === 's') setTool('shape');
-      else if (k === '7' || k === 't') setTool('text');
-      else if (k === '8' || k === 'l') setTool('laser');
-      else if (k === 'b') {
-        setScratchModeSafe(scratchMode === 'off' ? 'side' : 'off');
+      if (!e.ctrlKey && !e.metaKey && !e.altKey) {
+        const k = e.key.toLowerCase();
+        if (k === '1' || k === 'm') setTool('pointer');
+        else if (k === '2' || k === 'v') setTool('select');
+        else if (k === '3' || k === 'p') setTool('pen');
+        else if (k === '4' || k === 'h') setTool('highlighter');
+        else if (k === '5' || k === 'e') setTool('eraser');
+        else if (k === '6' || k === 's') setTool('shape');
+        else if (k === '7' || k === 't') setTool('text');
+        else if (k === '8' || k === 'l') setTool('laser');
+        else if (k === 'b') {
+          setScratchModeSafe(scratchMode === 'off' ? 'side' : 'off');
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -733,7 +945,86 @@ export const SlideshowPresenterModal: React.FC<SlideshowPresenterModalProps> = (
     commitSlideElements,
     setScratchModeSafe,
     onOsnapChange,
+    onNotify,
     onClose,
+  ]);
+
+  // Clipboard Paste (Ctrl+V) inside Presenter onto active Slide or Scratchboard
+  useEffect(() => {
+    if (!open) return;
+    const onPaste = (e: ClipboardEvent) => {
+      const tag = (document.activeElement as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+
+      const items = e.clipboardData?.items;
+      if (items) {
+        for (const item of items) {
+          if (item.type.startsWith('image/')) {
+            const file = item.getAsFile();
+            if (!file) continue;
+            const regClip = getRegionClipboard();
+            if (regClip && regClip.blobSize && file.size === regClip.blobSize) {
+              pasteClipboardToActiveTarget();
+              return;
+            }
+            const reader = new FileReader();
+            reader.onload = () => {
+              const src = reader.result as string;
+              const img = new Image();
+              img.onload = () => {
+                if (!current) return;
+                const isScratch = activeTarget === 'scratch' && scratchMode !== 'off';
+                const targetW = isScratch ? scratchMetrics.logicalW || 800 : slideMetrics.slideW;
+                const targetH = isScratch ? scratchMetrics.logicalH || 900 : slideMetrics.slideH;
+                const ratio = Math.min(1, (targetW * 0.6) / Math.max(1, img.width), (targetH * 0.6) / Math.max(1, img.height));
+                const w = Math.max(24, img.width * ratio);
+                const h = Math.max(24, img.height * ratio);
+                const newImg: ImageItem = {
+                  id: uid('img'),
+                  type: 'image',
+                  x: Math.max(8, (targetW - w) / 2),
+                  y: Math.max(8, (targetH - h) / 2),
+                  width: w,
+                  height: h,
+                  rotation: 0,
+                  src,
+                  opacity: 1,
+                };
+                if (isScratch) {
+                  commitScratchElements([...scratchElements, newImg]);
+                  setScratchSelectedIds([newImg.id]);
+                } else {
+                  commitSlideElements([...current.page.elements, newImg]);
+                  setSlideSelectedIds([newImg.id]);
+                }
+                setTool('select');
+                setSelectMode('box');
+              };
+              img.src = src;
+            };
+            reader.readAsDataURL(file);
+            return;
+          }
+        }
+      }
+
+      if (pasteClipboardToActiveTarget()) {
+        e.preventDefault();
+      }
+    };
+    window.addEventListener('paste', onPaste);
+    return () => window.removeEventListener('paste', onPaste);
+  }, [
+    open,
+    current,
+    activeTarget,
+    scratchMode,
+    scratchMetrics,
+    slideMetrics,
+    scratchElements,
+    commitScratchElements,
+    commitSlideElements,
+    pasteClipboardToActiveTarget,
   ]);
 
   useEffect(() => {
@@ -741,41 +1032,6 @@ export const SlideshowPresenterModal: React.FC<SlideshowPresenterModalProps> = (
       if (transitionTimerRef.current) clearTimeout(transitionTimerRef.current);
     };
   }, []);
-
-  // Compute rendered slide metrics inside left/center slide pane
-  const slideMetrics = useMemo(() => {
-    const sw = current?.width || 1600;
-    const sh = current?.height || 900;
-    const pad = scratchMode === 'side' ? 10 : 16;
-    const availW = Math.max(200, slideBox.w - pad * 2);
-    const availH = Math.max(160, slideBox.h - pad * 2);
-    const scale = Math.min(availW / sw, availH / sh);
-    return {
-      slideW: sw,
-      slideH: sh,
-      scale,
-      renderedW: Math.max(1, sw * scale),
-      renderedH: Math.max(1, sh * scale),
-    };
-  }, [current, slideBox, scratchMode]);
-
-  // Compute rendered scratchboard metrics (fills pane cleanly at crisp logical resolution)
-  const scratchLogical = { w: 1200, h: 1200 };
-  const scratchMetrics = useMemo(() => {
-    const pad = 10;
-    const availW = Math.max(180, scratchBox.w - pad * 2);
-    const availH = Math.max(180, scratchBox.h - pad * 2);
-    // Keep 1:1 pixel proportion with pane aspect ratio so user gets full height/width writing space!
-    const aspect = availW / availH;
-    const logicalH = 900;
-    const logicalW = Math.max(480, Math.round(logicalH * aspect));
-    return {
-      logicalW,
-      logicalH,
-      renderedW: availW,
-      renderedH: availH,
-    };
-  }, [scratchBox]);
 
   const handleToggleFullscreen = async () => {
     try {
@@ -951,8 +1207,10 @@ export const SlideshowPresenterModal: React.FC<SlideshowPresenterModalProps> = (
             renderedHeight={scratchMetrics.renderedH}
             elements={scratchElements}
             backgroundTemplate={scratchSurface}
+            isActiveTarget={activeTarget === 'scratch' && scratchMode !== 'off'}
             tool={tool === 'pointer' ? 'pen' : tool}
             selectMode={selectMode}
+            onSelectModeChange={setSelectMode}
             penColor={penColor}
             penWidth={penWidth}
             penStyle={penStyle}
@@ -980,6 +1238,7 @@ export const SlideshowPresenterModal: React.FC<SlideshowPresenterModalProps> = (
               setActiveShape(s);
               setTool('shape');
             }}
+            onNotify={onNotify}
           />
         </div>
       </div>
@@ -1041,6 +1300,18 @@ export const SlideshowPresenterModal: React.FC<SlideshowPresenterModalProps> = (
               Nháp toàn màn
             </button>
           </div>
+
+          {hasAppClipboard && (
+            <button
+              type="button"
+              onClick={pasteClipboardToActiveTarget}
+              title={`Dán vùng đã cắt / sao chép vào ${isScratchTarget ? 'Bảng nháp' : 'Slide'} (Ctrl+V)`}
+              className="h-7 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
+            >
+              <ClipboardPaste className="w-3.5 h-3.5" />
+              <span className="hidden md:inline">Dán</span>
+            </button>
+          )}
 
           {current.pptSlide && totalSteps > 0 && (
             <button
@@ -1162,6 +1433,7 @@ export const SlideshowPresenterModal: React.FC<SlideshowPresenterModalProps> = (
                   }}
                 >
                   <div
+                    ref={pptxStageWrapRef}
                     style={{
                       width: slideMetrics.slideW,
                       height: slideMetrics.slideH,
@@ -1201,8 +1473,11 @@ export const SlideshowPresenterModal: React.FC<SlideshowPresenterModalProps> = (
                   renderedHeight={slideMetrics.renderedH}
                   elements={current.page.elements}
                   hideLockedImages={Boolean(current.pptSlide)}
+                  pageTemplate={current.page.template}
+                  isActiveTarget={activeTarget === 'slide' || scratchMode === 'off'}
                   tool={tool}
                   selectMode={selectMode}
+                  onSelectModeChange={setSelectMode}
                   penColor={penColor}
                   penWidth={penWidth}
                   penStyle={penStyle}
@@ -1231,6 +1506,27 @@ export const SlideshowPresenterModal: React.FC<SlideshowPresenterModalProps> = (
                     setActiveShape(s);
                     setTool('shape');
                   }}
+                  onCaptureRegionOverride={
+                    current.pptSlide
+                      ? async (box: BBox) => {
+                          const stageEl =
+                            (pptxStageWrapRef.current?.firstElementChild as HTMLElement | null) ??
+                            pptxStageWrapRef.current;
+                          return capturePptxStageRegion({
+                            stageEl,
+                            slide: current.pptSlide!,
+                            stepIndex: stepIdx,
+                            overlayElements: current.page.elements,
+                            box,
+                            slideW: slideMetrics.slideW,
+                            slideH: slideMetrics.slideH,
+                          });
+                        }
+                      : undefined
+                  }
+                  cutPatchColor={current.pptSlide ? detectPptxSlideBgColor(current.pptSlide) : undefined}
+                  onSendCroppedToScratch={handleSendCroppedToScratch}
+                  onNotify={onNotify}
                 />
               </div>
             </div>
@@ -1445,7 +1741,7 @@ export const SlideshowPresenterModal: React.FC<SlideshowPresenterModalProps> = (
             className="fixed bottom-14 left-1/2 -translate-x-1/2 max-w-[calc(100vw-24px)] max-h-[65dvh] overflow-y-auto z-60 rounded-2xl bg-slate-900/95 backdrop-blur-md border border-white/15 shadow-2xl p-3 text-white"
           >
             {openMenu === 'select' && (
-              <div className="w-56 space-y-1">
+              <div className="w-64 space-y-1">
                 <div className="text-[11px] font-semibold text-slate-400 px-1 mb-1">
                   Kiểu vùng chọn
                 </div>
@@ -1459,8 +1755,8 @@ export const SlideshowPresenterModal: React.FC<SlideshowPresenterModalProps> = (
                     selectMode === 'lasso' ? 'bg-blue-600 text-white' : 'hover:bg-white/10 text-slate-200'
                   }`}
                 >
-                  <Lasso className="w-4 h-4" />
-                  Khoanh vùng tự do (Lasso)
+                  <Lasso className="w-4 h-4 shrink-0" />
+                  <span>Khoanh vùng tự do (Lasso)</span>
                 </button>
                 <button
                   type="button"
@@ -1472,8 +1768,32 @@ export const SlideshowPresenterModal: React.FC<SlideshowPresenterModalProps> = (
                     selectMode === 'box' ? 'bg-blue-600 text-white' : 'hover:bg-white/10 text-slate-200'
                   }`}
                 >
-                  <MousePointer2 className="w-4 h-4" />
-                  Quét khung chữ nhật
+                  <MousePointer2 className="w-4 h-4 shrink-0" />
+                  <span>Quét khung chữ nhật</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectMode('crop');
+                    setOpenMenu(null);
+                  }}
+                  className={`w-full px-2.5 py-2 rounded-lg flex items-center gap-2 text-xs font-medium cursor-pointer ${
+                    selectMode === 'crop'
+                      ? 'bg-emerald-600 text-white'
+                      : 'hover:bg-white/10 text-emerald-300'
+                  }`}
+                >
+                  <Crop className="w-4 h-4 shrink-0" />
+                  <div className="text-left leading-tight">
+                    <div>Cắt / Sao chép vùng</div>
+                    <div
+                      className={`text-[10px] ${
+                        selectMode === 'crop' ? 'text-emerald-100' : 'text-slate-400'
+                      }`}
+                    >
+                      Slide PPT, trang PDF &amp; Nháp
+                    </div>
+                  </div>
                 </button>
               </div>
             )}
@@ -2046,8 +2366,15 @@ export const SlideshowPresenterModal: React.FC<SlideshowPresenterModalProps> = (
                 {
                   id: 'select',
                   label: 'Chọn',
-                  title: 'Khoanh vùng / Chọn & Di chuyển (Phím 2 / V)',
-                  icon: selectMode === 'lasso' ? <Lasso className="w-4 h-4" /> : <MousePointer2 className="w-4 h-4" />,
+                  title: 'Khoanh vùng / Chọn & Cắt vùng ảnh (Phím 2 / V)',
+                  icon:
+                    selectMode === 'crop' ? (
+                      <Crop className="w-4 h-4" />
+                    ) : selectMode === 'lasso' ? (
+                      <Lasso className="w-4 h-4" />
+                    ) : (
+                      <MousePointer2 className="w-4 h-4" />
+                    ),
                   menu: 'select' as const,
                 },
                 {

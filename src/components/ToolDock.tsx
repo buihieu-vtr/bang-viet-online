@@ -4,6 +4,7 @@ import {
   ArrowUpRight,
   Axis3D,
   Circle,
+  Crop,
   Diamond,
   Eraser,
   FileText,
@@ -238,9 +239,11 @@ export const ToolDock: React.FC<ToolDockProps> = ({
       >
         {toolBtn(
           'select',
-          'Chọn đối tượng (Lasso / Hộp)',
+          'Chọn đối tượng / Cắt vùng (Phím V)',
           selectMode === 'lasso' ? (
             <Lasso className={isCompact ? 'w-4 h-4' : 'w-5 h-5'} />
+          ) : selectMode === 'crop' ? (
+            <Crop className={isCompact ? 'w-4 h-4' : 'w-5 h-5'} />
           ) : (
             <MousePointer2 className={isCompact ? 'w-4 h-4' : 'w-5 h-5'} />
           ),
@@ -301,9 +304,9 @@ export const ToolDock: React.FC<ToolDockProps> = ({
         >
         {/* Popover: Select Mode */}
         {openMenu === 'select' && (
-          <div className={`${isCompact ? 'w-full' : 'w-52'} rounded-xl bg-white dark:bg-[#1B1F27] border border-slate-200 dark:border-slate-700 shadow-xl p-2.5`}>
-            <div className="text-[11px] font-semibold text-slate-400 px-1 mb-1.5">
-              Kiểu vùng chọn
+          <div className={`${isCompact ? 'w-full' : 'w-60'} rounded-xl bg-white dark:bg-[#1B1F27] border border-slate-200 dark:border-slate-700 shadow-xl p-2.5 space-y-1`}>
+            <div className="text-[11px] font-semibold text-slate-400 px-1 mb-1">
+              Kiểu chọn &amp; Cắt vùng
             </div>
             <button
               type="button"
@@ -317,8 +320,8 @@ export const ToolDock: React.FC<ToolDockProps> = ({
                   : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
               }`}
             >
-              <Lasso className="w-4 h-4" />
-              Khoanh vùng tự do (Lasso)
+              <Lasso className="w-4 h-4 shrink-0" />
+              <span>Khoanh vùng tự do (Lasso)</span>
             </button>
             <button
               type="button"
@@ -332,8 +335,28 @@ export const ToolDock: React.FC<ToolDockProps> = ({
                   : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
               }`}
             >
-              <MousePointer2 className="w-4 h-4" />
-              Quét khung chữ nhật
+              <MousePointer2 className="w-4 h-4 shrink-0" />
+              <span>Quét khung chữ nhật</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                onSelectModeChange('crop');
+                setOpenMenu(null);
+              }}
+              className={`w-full px-2.5 py-2 rounded-lg flex items-start gap-2.5 text-left text-xs font-medium cursor-pointer ${
+                selectMode === 'crop'
+                  ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400'
+                  : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+              }`}
+            >
+              <Crop className="w-4 h-4 shrink-0 mt-0.5" />
+              <div>
+                <div>Cắt / Sao chép vùng</div>
+                <div className="text-[10px] font-normal opacity-75">
+                  Ảnh, trang PDF, PPT &amp; hình vẽ
+                </div>
+              </div>
             </button>
           </div>
         )}

@@ -1519,6 +1519,8 @@ export default function App() {
             isCompact={isCompactViewport}
             osnap={osnap}
             onOsnapChange={setOsnap}
+            onSelectModeChange={setSelectMode}
+            onNotify={showToast}
           />
 
           {/* Quick Multi-Page Switcher (Top-left on compact mobile so it never collides with Bottom ToolDock) */}
@@ -1788,6 +1790,7 @@ export default function App() {
           );
           triggerScrollToPage(pageId);
         }}
+        onNotify={showToast}
       />
 
       <SaveAsModal

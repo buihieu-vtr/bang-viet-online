@@ -1,9 +1,20 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Check, Magnet } from 'lucide-react';
 import {
+  Check,
+  ClipboardPaste,
+  Columns2,
+  Copy,
+  Download,
+  Magnet,
+  Scissors,
+  X,
+} from 'lucide-react';
+import {
+  BBox,
   BoardElement,
   EraserMode,
   HighlightMode,
+  ImageItem,
   OsnapSettings,
   PaperTemplate,
   Point,
@@ -16,6 +27,14 @@ import {
   StylusSettings,
   TextItem,
 } from '../types/inkboard';
+import {
+  captureBoardPageRegion,
+  copyDataUrlToSystemClipboard,
+  cutRegionFromElements,
+  downloadRegionDataUrl,
+  RegionClipboardData,
+  setRegionClipboard,
+} from '../utils/regionCapture';
 import {
   bboxesIntersect,
   dist,
@@ -98,7 +117,7 @@ type InteractionState =
   | { type: 'eraseStroke'; items: BoardElement[]; dirty: boolean }
   | { type: 'erasePartial'; items: BoardElement[]; dirty: boolean }
   | { type: 'lasso'; points: { x: number; y: number }[] }
-  | { type: 'boxSelect'; x0: number; y0: number; x1: number; y1: number }
+  | { type: 'boxSelect'; x0: number; y0: number; x1: number; y1: number; isCrop?: boolean }
   | {
       type: 'moveSelected';
       startX: number;
@@ -129,8 +148,11 @@ interface PresenterInteractiveCanvasProps {
   elements: BoardElement[];
   hideLockedImages?: boolean;
   backgroundTemplate?: PaperTemplate;
+  pageTemplate?: PaperTemplate;
+  isActiveTarget?: boolean;
   tool: PresenterTool;
   selectMode: SelectMode;
+  onSelectModeChange?: (mode: SelectMode) => void;
   penColor: string;
   penWidth: number;
   penStyle: StrokeStyle;
@@ -156,6 +178,10 @@ interface PresenterInteractiveCanvasProps {
   onPointerAdvance?: () => void;
   onActivateTarget?: () => void;
   onSelectShapeTool?: (shape: ShapeType) => void;
+  onCaptureRegionOverride?: (box: BBox) => Promise<RegionClipboardData | null>;
+  cutPatchColor?: string;
+  onSendCroppedToScratch?: (clip: RegionClipboardData) => void;
+  onNotify?: (msg: string) => void;
 }
 
 export const PresenterInteractiveCanvas: React.FC<PresenterInteractiveCanvasProps> = ({
@@ -166,8 +192,11 @@ export const PresenterInteractiveCanvas: React.FC<PresenterInteractiveCanvasProp
   elements,
   hideLockedImages = false,
   backgroundTemplate,
+  pageTemplate,
+  isActiveTarget = true,
   tool,
   selectMode,
+  onSelectModeChange,
   penColor,
   penWidth,
   penStyle,
@@ -193,6 +222,10 @@ export const PresenterInteractiveCanvas: React.FC<PresenterInteractiveCanvasProp
   onPointerAdvance,
   onActivateTarget,
   onSelectShapeTool,
+  onCaptureRegionOverride,
+  cutPatchColor,
+  onSendCroppedToScratch,
+  onNotify,
 }) => {
   const baseCanvasRef = useRef<HTMLCanvasElement>(null);
   const overlayCanvasRef = useRef<HTMLCanvasElement>(null);
@@ -208,6 +241,19 @@ export const PresenterInteractiveCanvas: React.FC<PresenterInteractiveCanvasProp
 
   const [osnapMenu, setOsnapMenu] = useState<{ x: number; y: number } | null>(null);
   const osnapMenuRef = useRef<HTMLDivElement>(null);
+  const [cropBox, setCropBox] = useState<BBox | null>(null);
+  const cropBoxRef = useRef<BBox | null>(null);
+  const [cropBusy, setCropBusy] = useState(false);
+
+  useEffect(() => {
+    cropBoxRef.current = cropBox;
+  }, [cropBox]);
+
+  useEffect(() => {
+    if (tool !== 'select' || selectMode !== 'crop' || !isActiveTarget) {
+      setCropBox(null);
+    }
+  }, [tool, selectMode, isActiveTarget]);
 
   const [editingText, setEditingText] = useState<{
     elementId: string;
@@ -363,7 +409,7 @@ export const PresenterInteractiveCanvas: React.FC<PresenterInteractiveCanvasProp
       ctx.restore();
     }
 
-    if (mode.type === 'boxSelect') {
+    if (mode.type === 'boxSelect' && !mode.isCrop) {
       const rx = Math.min(mode.x0, mode.x1);
       const ry = Math.min(mode.y0, mode.y1);
       const rw = Math.abs(mode.x1 - mode.x0);
@@ -375,6 +421,81 @@ export const PresenterInteractiveCanvas: React.FC<PresenterInteractiveCanvasProp
       ctx.setLineDash([5 / scale, 4 / scale]);
       ctx.fillRect(rx, ry, rw, rh);
       ctx.strokeRect(rx, ry, rw, rh);
+      ctx.restore();
+    }
+
+    const activeCropVisual: BBox | null =
+      mode.type === 'boxSelect' && mode.isCrop
+        ? (() => {
+            const cx0 = Math.max(0, Math.min(logicalWidth, mode.x0));
+            const cy0 = Math.max(0, Math.min(logicalHeight, mode.y0));
+            const cx1 = Math.max(0, Math.min(logicalWidth, mode.x1));
+            const cy1 = Math.max(0, Math.min(logicalHeight, mode.y1));
+            return {
+              x: Math.min(cx0, cx1),
+              y: Math.min(cy0, cy1),
+              width: Math.abs(cx1 - cx0),
+              height: Math.abs(cy1 - cy0),
+            };
+          })()
+        : cropBoxRef.current;
+
+    if (activeCropVisual && activeCropVisual.width > 0 && activeCropVisual.height > 0) {
+      const cb = activeCropVisual;
+      ctx.save();
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.38)';
+      ctx.beginPath();
+      ctx.rect(0, 0, logicalWidth, logicalHeight);
+      ctx.rect(cb.x, cb.y, cb.width, cb.height);
+      ctx.fill('evenodd');
+
+      ctx.strokeStyle = '#10B981';
+      ctx.lineWidth = 2 / scale;
+      ctx.setLineDash([6 / scale, 4 / scale]);
+      ctx.strokeRect(cb.x, cb.y, cb.width, cb.height);
+      ctx.setLineDash([]);
+
+      const tick = Math.min(12 / scale, cb.width / 3, cb.height / 3);
+      if (tick > 2 / scale) {
+        ctx.strokeStyle = '#FFFFFF';
+        ctx.lineWidth = 3 / scale;
+        ctx.beginPath();
+        ctx.moveTo(cb.x, cb.y + tick);
+        ctx.lineTo(cb.x, cb.y);
+        ctx.lineTo(cb.x + tick, cb.y);
+
+        ctx.moveTo(cb.x + cb.width - tick, cb.y);
+        ctx.lineTo(cb.x + cb.width, cb.y);
+        ctx.lineTo(cb.x + cb.width, cb.y + tick);
+
+        ctx.moveTo(cb.x + cb.width - tick, cb.y + cb.height);
+        ctx.lineTo(cb.x + cb.width, cb.y + cb.height);
+        ctx.lineTo(cb.x + cb.width, cb.y + cb.height - tick);
+
+        ctx.moveTo(cb.x, cb.y + cb.height - tick);
+        ctx.lineTo(cb.x, cb.y + cb.height);
+        ctx.lineTo(cb.x + tick, cb.y + cb.height);
+        ctx.stroke();
+      }
+
+      if (cb.width * scale >= 44 && cb.height * scale >= 24) {
+        const label = `${Math.round(cb.width)} × ${Math.round(cb.height)} px`;
+        const fontSize = Math.max(9, 11 / scale);
+        ctx.font = `600 ${fontSize}px Inter, system-ui, sans-serif`;
+        const tw = ctx.measureText(label).width;
+        const padX = 6 / scale;
+        const bh = 18 / scale;
+        const bx = cb.x;
+        const by = cb.y - bh - 4 / scale >= 2 / scale ? cb.y - bh - 4 / scale : cb.y + 4 / scale;
+        ctx.fillStyle = '#059669';
+        ctx.beginPath();
+        ctx.roundRect(bx, by, tw + padX * 2, bh, 4 / scale);
+        ctx.fill();
+        ctx.fillStyle = '#FFFFFF';
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(label, bx + padX, by + bh / 2);
+      }
       ctx.restore();
     }
 
@@ -444,7 +565,7 @@ export const PresenterInteractiveCanvas: React.FC<PresenterInteractiveCanvasProp
     }
 
     ctx.restore();
-  }, [renderedWidth, renderedHeight, scale, tool, selectedIds, elements, eraserSize]);
+  }, [renderedWidth, renderedHeight, logicalWidth, logicalHeight, scale, tool, selectedIds, elements, eraserSize, cropBox]);
 
   useEffect(() => {
     drawBase();
@@ -584,6 +705,21 @@ export const PresenterInteractiveCanvas: React.FC<PresenterInteractiveCanvasProp
     }
 
     if (tool === 'select') {
+      if (selectMode === 'crop') {
+        setCropBox(null);
+        if (selectedIds.length > 0) onSelectedIdsChange([]);
+        interactionRef.current = {
+          type: 'boxSelect',
+          x0: pt.x,
+          y0: pt.y,
+          x1: pt.x,
+          y1: pt.y,
+          isCrop: true,
+        };
+        drawOverlay();
+        return;
+      }
+
       // 0. Check 3D / spatial vertex handles when a single spatial shape is selected
       if (selectedIds.length === 1) {
         const single = elements.find((el) => el.id === selectedIds[0]);
@@ -1173,12 +1309,25 @@ export const PresenterInteractiveCanvas: React.FC<PresenterInteractiveCanvasProp
     }
 
     if (mode.type === 'boxSelect') {
+      const cx0 = Math.max(0, Math.min(logicalWidth, mode.x0));
+      const cy0 = Math.max(0, Math.min(logicalHeight, mode.y0));
+      const cx1 = Math.max(0, Math.min(logicalWidth, mode.x1));
+      const cy1 = Math.max(0, Math.min(logicalHeight, mode.y1));
       const box = {
-        x: Math.min(mode.x0, mode.x1),
-        y: Math.min(mode.y0, mode.y1),
-        width: Math.abs(mode.x1 - mode.x0),
-        height: Math.abs(mode.y1 - mode.y0),
+        x: Math.min(cx0, cx1),
+        y: Math.min(cy0, cy1),
+        width: Math.abs(cx1 - cx0),
+        height: Math.abs(cy1 - cy0),
       };
+      if (mode.isCrop) {
+        if (box.width >= 8 && box.height >= 8) {
+          setCropBox(box);
+        } else {
+          setCropBox(null);
+        }
+        drawOverlay();
+        return;
+      }
       if (box.width >= 4 || box.height >= 4) {
         const matched = elements
           .filter((el) => !(hideLockedImages && el.type === 'image' && el.locked) && bboxesIntersect(getElementBBox(el), box))
@@ -1198,6 +1347,157 @@ export const PresenterInteractiveCanvas: React.FC<PresenterInteractiveCanvasProp
       drawOverlay();
     }
   };
+
+  const captureCurrentCrop = useCallback(async () => {
+    if (!cropBox) return null;
+    if (onCaptureRegionOverride) {
+      return onCaptureRegionOverride(cropBox);
+    }
+    return captureBoardPageRegion({
+      elements,
+      template: pageTemplate || backgroundTemplate || 'blank',
+      gridSize: 40,
+      box: cropBox,
+    });
+  }, [cropBox, onCaptureRegionOverride, elements, pageTemplate, backgroundTemplate]);
+
+  const handleCropCopy = useCallback(async () => {
+    if (!cropBox || cropBusy) return;
+    setCropBusy(true);
+    try {
+      const captured = await captureCurrentCrop();
+      if (!captured) return;
+      const sys = await copyDataUrlToSystemClipboard(captured.pngDataUrl);
+      setRegionClipboard({ ...captured, blobSize: sys.blobSize });
+      onNotify?.('Đã sao chép vùng ảnh (nhấn Ctrl+V để dán)');
+    } finally {
+      setCropBusy(false);
+    }
+  }, [cropBox, cropBusy, captureCurrentCrop, onNotify]);
+
+  const handleCropCut = useCallback(async () => {
+    if (!cropBox || cropBusy) return;
+    setCropBusy(true);
+    try {
+      const captured = await captureCurrentCrop();
+      if (!captured) return;
+      const sys = await copyDataUrlToSystemClipboard(captured.pngDataUrl);
+      setRegionClipboard({ ...captured, blobSize: sys.blobSize });
+
+      const nextElements = await cutRegionFromElements(elements, cropBox, {
+        backgroundFillColor: getTemplateColors(pageTemplate || backgroundTemplate || 'blank').bg,
+        pptxPatchColor: cutPatchColor,
+      });
+      onCommitElements(nextElements);
+      setCropBox(null);
+      onNotify?.('Đã cắt vùng ảnh (nhấn Ctrl+V để dán)');
+    } finally {
+      setCropBusy(false);
+    }
+  }, [
+    cropBox,
+    cropBusy,
+    captureCurrentCrop,
+    elements,
+    pageTemplate,
+    backgroundTemplate,
+    cutPatchColor,
+    onCommitElements,
+    onNotify,
+  ]);
+
+  const handleCropExtractImage = useCallback(async () => {
+    if (!cropBox || cropBusy) return;
+    setCropBusy(true);
+    try {
+      const captured = await captureCurrentCrop();
+      if (!captured) return;
+      const newImg: ImageItem = {
+        id: uid('img'),
+        type: 'image',
+        x: Math.max(0, Math.min(logicalWidth - cropBox.width, cropBox.x + 20)),
+        y: Math.max(0, Math.min(logicalHeight - cropBox.height, cropBox.y + 20)),
+        width: cropBox.width,
+        height: cropBox.height,
+        rotation: 0,
+        src: captured.dataUrl,
+        opacity: 1,
+      };
+      onCommitElements([...elements, newImg]);
+      setCropBox(null);
+      onSelectModeChange?.('box');
+      onSelectedIdsChange([newImg.id]);
+      onNotify?.('Đã tách vùng thành ảnh di chuyển được');
+    } finally {
+      setCropBusy(false);
+    }
+  }, [
+    cropBox,
+    cropBusy,
+    captureCurrentCrop,
+    logicalWidth,
+    logicalHeight,
+    elements,
+    onCommitElements,
+    onSelectModeChange,
+    onSelectedIdsChange,
+    onNotify,
+  ]);
+
+  const handleCropSendToScratch = useCallback(async () => {
+    if (!cropBox || cropBusy || !onSendCroppedToScratch) return;
+    setCropBusy(true);
+    try {
+      const captured = await captureCurrentCrop();
+      if (!captured) return;
+      onSendCroppedToScratch(captured);
+      setCropBox(null);
+    } finally {
+      setCropBusy(false);
+    }
+  }, [cropBox, cropBusy, captureCurrentCrop, onSendCroppedToScratch]);
+
+  const handleCropDownload = useCallback(async () => {
+    if (!cropBox || cropBusy) return;
+    setCropBusy(true);
+    try {
+      const captured = await captureCurrentCrop();
+      if (!captured) return;
+      downloadRegionDataUrl(captured.pngDataUrl, `slide-vung-cat-${Date.now()}.png`);
+      onNotify?.('Đã tải ảnh vùng đã chọn');
+    } finally {
+      setCropBusy(false);
+    }
+  }, [cropBox, cropBusy, captureCurrentCrop, onNotify]);
+
+  // Capture-phase keyboard handler for active crop box (Esc, Ctrl+C, Ctrl+X)
+  useEffect(() => {
+    if (!cropBox || !isActiveTarget) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        setCropBox(null);
+        return;
+      }
+      const mod = e.ctrlKey || e.metaKey;
+      if (!mod) return;
+      const k = e.key.toLowerCase();
+      if (k === 'c') {
+        e.preventDefault();
+        e.stopPropagation();
+        void handleCropCopy();
+      } else if (k === 'x') {
+        e.preventDefault();
+        e.stopPropagation();
+        void handleCropCut();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [cropBox, isActiveTarget, handleCropCopy, handleCropCut]);
 
   const handleDoubleClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
     const pt = toLogicalPoint(e.clientX, e.clientY);
@@ -1224,7 +1524,7 @@ export const PresenterInteractiveCanvas: React.FC<PresenterInteractiveCanvasProp
   if (tool === 'pointer') {
     cursorClass = 'cursor-pointer';
   } else if (tool === 'select') {
-    cursorClass = 'cursor-default';
+    cursorClass = selectMode === 'crop' ? 'cursor-crosshair' : 'cursor-default';
   } else if (tool === 'text') {
     cursorClass = 'cursor-text';
   } else if (tool === 'eraser') {
@@ -1272,6 +1572,89 @@ export const PresenterInteractiveCanvas: React.FC<PresenterInteractiveCanvasProp
         style={{ width: renderedWidth, height: renderedHeight, ...customCursorStyle }}
         className={`absolute inset-0 block touch-none-canvas ${cursorClass}`}
       />
+
+      {/* Floating Crop Action Toolbar */}
+      {tool === 'select' &&
+        selectMode === 'crop' &&
+        cropBox &&
+        !editingText &&
+        (() => {
+          const sx = cropBox.x * scale;
+          const sy = cropBox.y * scale;
+          const sw = cropBox.width * scale;
+          const sh = cropBox.height * scale;
+          const approxW = onSendCroppedToScratch ? 430 : 330;
+          const barLeft = Math.max(8, Math.min(renderedWidth - approxW, sx + sw / 2 - approxW / 2));
+          const preferBelow = sy + sh + 52 <= renderedHeight;
+          const barTop = preferBelow ? sy + sh + 8 : Math.max(8, sy - 46);
+          return (
+            <div
+              onPointerDown={(e) => e.stopPropagation()}
+              style={{ left: barLeft, top: barTop }}
+              className="absolute z-30 flex flex-wrap items-center gap-1 p-1.5 rounded-xl bg-slate-900/95 backdrop-blur-md border border-emerald-500/50 text-white shadow-2xl select-none"
+            >
+              <button
+                type="button"
+                disabled={cropBusy}
+                onClick={() => void handleCropCopy()}
+                title="Sao chép vùng ảnh (Ctrl+C)"
+                className="h-7 px-2 rounded-lg bg-white/10 hover:bg-blue-600 text-[11px] font-semibold flex items-center gap-1 cursor-pointer disabled:opacity-50"
+              >
+                <Copy className="w-3.5 h-3.5" />
+                <span>Sao chép</span>
+              </button>
+              <button
+                type="button"
+                disabled={cropBusy}
+                onClick={() => void handleCropCut()}
+                title="Cắt vùng ảnh (Ctrl+X)"
+                className="h-7 px-2 rounded-lg bg-white/10 hover:bg-amber-600 text-[11px] font-semibold flex items-center gap-1 cursor-pointer disabled:opacity-50"
+              >
+                <Scissors className="w-3.5 h-3.5" />
+                <span>Cắt</span>
+              </button>
+              <button
+                type="button"
+                disabled={cropBusy}
+                onClick={() => void handleCropExtractImage()}
+                title="Tách thành ảnh di chuyển được ngay trên trang"
+                className="h-7 px-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-[11px] font-semibold flex items-center gap-1 cursor-pointer disabled:opacity-50"
+              >
+                <ClipboardPaste className="w-3.5 h-3.5" />
+                <span>Tách ảnh</span>
+              </button>
+              {onSendCroppedToScratch && (
+                <button
+                  type="button"
+                  disabled={cropBusy}
+                  onClick={() => void handleCropSendToScratch()}
+                  title="Cắt/Copy và dán thẳng sang Bảng nháp bên phải"
+                  className="h-7 px-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-[11px] font-semibold flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                >
+                  <Columns2 className="w-3.5 h-3.5" />
+                  <span>Sang Nháp</span>
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={cropBusy}
+                onClick={() => void handleCropDownload()}
+                title="Tải xuống ảnh PNG"
+                className="w-7 h-7 rounded-lg bg-white/10 hover:bg-white/20 flex items-center justify-center cursor-pointer disabled:opacity-50"
+              >
+                <Download className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setCropBox(null)}
+                title="Hủy chọn vùng (Esc)"
+                className="w-7 h-7 rounded-lg hover:bg-rose-500/30 text-slate-300 hover:text-white flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          );
+        })()}
 
       {/* Inline Text Editor */}
       {editingText && (

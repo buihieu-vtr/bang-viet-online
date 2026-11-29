@@ -12,7 +12,7 @@ export type ToolType =
   | 'laser'
   | 'pan';
 
-export type SelectMode = 'lasso' | 'box';
+export type SelectMode = 'lasso' | 'box' | 'crop';
 export type EraserMode = 'stroke' | 'partial';
 export type StrokeStyle = 'solid' | 'dashed' | 'dotted';
 export type HighlightMode = 'pdf' | 'marker' | 'block';

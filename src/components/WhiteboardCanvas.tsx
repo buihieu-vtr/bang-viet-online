@@ -3,12 +3,16 @@ import {
   ArrowDown,
   ArrowUp,
   Check,
+  ClipboardPaste,
   Copy,
+  Download,
   Magnet,
   Minus,
   Plus,
   RotateCw,
+  Scissors,
   Trash2,
+  X,
 } from 'lucide-react';
 import {
   BBox,
@@ -86,6 +90,18 @@ import {
   renderShape,
   renderStroke,
 } from '../utils/renderer';
+import {
+  captureBoardPageRegion,
+  cloneVectorElementsForPaste,
+  copyDataUrlToSystemClipboard,
+  cutRegionFromElements,
+  downloadRegionDataUrl,
+  getRegionClipboard,
+  getVectorClipboard,
+  setRegionClipboard,
+  setVectorClipboard,
+  subscribeRegionClipboard,
+} from '../utils/regionCapture';
 
 interface WhiteboardCanvasProps {
   page: BoardPage;
@@ -120,6 +136,8 @@ interface WhiteboardCanvasProps {
   isCompact?: boolean;
   osnap: OsnapSettings;
   onOsnapChange: React.Dispatch<React.SetStateAction<OsnapSettings>>;
+  onSelectModeChange?: (mode: SelectMode) => void;
+  onNotify?: (msg: string) => void;
 }
 
 interface PageLayout {
@@ -188,6 +206,7 @@ type InteractionMode =
       startY: number;
       curX: number;
       curY: number;
+      isCrop?: boolean;
     }
   | {
       type: 'moveSelected';
@@ -261,6 +280,8 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
   isCompact = false,
   osnap,
   onOsnapChange,
+  onSelectModeChange,
+  onNotify,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -285,7 +306,18 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
   } | null>(null);
   const shiftAngleLineRef = useRef<boolean>(false);
   const lassoPointsRef = useRef<{ offsetX: number; offsetY: number; points: { x: number; y: number }[] } | null>(null);
-  const boxSelectRectRef = useRef<{ offsetX: number; offsetY: number; box: BBox } | null>(null);
+  const boxSelectRectRef = useRef<{ offsetX: number; offsetY: number; box: BBox; isCrop?: boolean } | null>(null);
+  const [cropRegion, setCropRegion] = useState<{
+    pageId: string;
+    offsetX: number;
+    offsetY: number;
+    box: BBox;
+  } | null>(null);
+  const cropRegionRef = useRef<typeof cropRegion>(null);
+  const [cropBusy, setCropBusy] = useState(false);
+  const [hasAppClipboard, setHasAppClipboard] = useState(
+    () => Boolean(getRegionClipboard() || getVectorClipboard())
+  );
   const cursorWorldRef = useRef<{ x: number; y: number } | null>(null);
   const cursorPointerTypeRef = useRef<string>('mouse');
   const [liveElements, setLiveElements] = useState<{ pageId: string; items: BoardElement[] } | null>(null);
@@ -297,6 +329,22 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
   const [selMenu, setSelMenu] = useState<null | 'strokeColor' | 'fillColor' | 'size'>(null);
   const [osnapMenu, setOsnapMenu] = useState<{ x: number; y: number } | null>(null);
   const osnapMenuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    cropRegionRef.current = cropRegion;
+  }, [cropRegion]);
+
+  useEffect(() => {
+    return subscribeRegionClipboard(() => {
+      setHasAppClipboard(Boolean(getRegionClipboard() || getVectorClipboard()));
+    });
+  }, []);
+
+  useEffect(() => {
+    if (activeTool !== 'select' || selectMode !== 'crop') {
+      setCropRegion(null);
+    }
+  }, [activeTool, selectMode]);
 
   useEffect(() => {
     if (!osnapMenu) return;
@@ -736,13 +784,14 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
     const magGuide = magneticGuideRef.current;
     const lasso = lassoPointsRef.current;
     const boxRect = boxSelectRectRef.current;
+    const activeCrop = cropRegionRef.current;
     const curWorld = cursorWorldRef.current;
     const isPenHover =
       cursorPointerTypeRef.current === 'pen' &&
       (activeTool === 'pen' || activeTool === 'pencil' || activeTool === 'highlighter');
     const hasLaser = laserPointsRef.current.length > 0;
 
-    if (!liveDraw && !liveSh && !osnapHit && !magGuide && !lasso && !boxRect && !(activeTool === 'eraser' && curWorld) && !(isPenHover && curWorld) && !hasLaser) {
+    if (!liveDraw && !liveSh && !osnapHit && !magGuide && !lasso && !boxRect && !activeCrop && !(activeTool === 'eraser' && curWorld) && !(isPenHover && curWorld) && !hasLaser) {
       return;
     }
 
@@ -847,7 +896,14 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
       ctx.restore();
     }
 
-    if (boxRect) {
+    const cropVisual =
+      boxRect && boxRect.isCrop
+        ? { offsetX: boxRect.offsetX, offsetY: boxRect.offsetY, box: boxRect.box }
+        : activeCrop
+          ? { offsetX: activeCrop.offsetX, offsetY: activeCrop.offsetY, box: activeCrop.box }
+          : null;
+
+    if (boxRect && !boxRect.isCrop) {
       ctx.save();
       ctx.translate(boxRect.offsetX, boxRect.offsetY);
       ctx.strokeStyle = '#2563EB';
@@ -855,6 +911,72 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
       ctx.lineWidth = 1.5 / viewport.zoom;
       ctx.strokeRect(boxRect.box.x, boxRect.box.y, boxRect.box.width, boxRect.box.height);
       ctx.fillRect(boxRect.box.x, boxRect.box.y, boxRect.box.width, boxRect.box.height);
+      ctx.restore();
+    }
+
+    if (cropVisual) {
+      const { offsetX: cOffX, offsetY: cOffY, box: cb } = cropVisual;
+      const worldLeft = -viewport.offsetX / viewport.zoom - cOffX - 4000;
+      const worldTop = -viewport.offsetY / viewport.zoom - cOffY - 4000;
+      const worldW = canvasSize.width / viewport.zoom + 8000;
+      const worldH = canvasSize.height / viewport.zoom + 8000;
+
+      ctx.save();
+      ctx.translate(cOffX, cOffY);
+      // Dim surrounding region outside crop rectangle
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.34)';
+      ctx.beginPath();
+      ctx.rect(worldLeft, worldTop, worldW, worldH);
+      ctx.rect(cb.x, cb.y, cb.width, cb.height);
+      ctx.fill('evenodd');
+
+      // Crisp emerald dashed border + corner ticks
+      ctx.strokeStyle = '#10B981';
+      ctx.lineWidth = 2 / viewport.zoom;
+      ctx.setLineDash([6 / viewport.zoom, 4 / viewport.zoom]);
+      ctx.strokeRect(cb.x, cb.y, cb.width, cb.height);
+      ctx.setLineDash([]);
+
+      const tick = Math.min(12 / viewport.zoom, cb.width / 3, cb.height / 3);
+      if (tick > 2 / viewport.zoom) {
+        ctx.strokeStyle = '#FFFFFF';
+        ctx.lineWidth = 3 / viewport.zoom;
+        ctx.beginPath();
+        // NW
+        ctx.moveTo(cb.x, cb.y + tick);
+        ctx.lineTo(cb.x, cb.y);
+        ctx.lineTo(cb.x + tick, cb.y);
+        // NE
+        ctx.moveTo(cb.x + cb.width - tick, cb.y);
+        ctx.lineTo(cb.x + cb.width, cb.y);
+        ctx.lineTo(cb.x + cb.width, cb.y + tick);
+        // SE
+        ctx.moveTo(cb.x + cb.width - tick, cb.y + cb.height);
+        ctx.lineTo(cb.x + cb.width, cb.y + cb.height);
+        ctx.lineTo(cb.x + cb.width, cb.y + cb.height - tick);
+        // SW
+        ctx.moveTo(cb.x, cb.y + cb.height - tick);
+        ctx.lineTo(cb.x, cb.y + cb.height);
+        ctx.lineTo(cb.x + tick, cb.y + cb.height);
+        ctx.stroke();
+      }
+
+      if (cb.width >= 20 && cb.height >= 12) {
+        const badgeText = `${Math.round(cb.width)} × ${Math.round(cb.height)} px`;
+        ctx.font = `600 ${Math.round(11 / viewport.zoom)}px "DM Sans", sans-serif`;
+        const tw = ctx.measureText(badgeText).width;
+        const padX = 7 / viewport.zoom;
+        const bh = 20 / viewport.zoom;
+        const bx = cb.x;
+        const by = Math.max(4 / viewport.zoom - cOffY, cb.y - bh - 6 / viewport.zoom);
+        ctx.fillStyle = '#0F172A';
+        ctx.beginPath();
+        ctx.roundRect(bx, by, tw + padX * 2, bh, 5 / viewport.zoom);
+        ctx.fill();
+        ctx.fillStyle = '#FFFFFF';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(badgeText, bx + padX, by + bh / 2);
+      }
       ctx.restore();
     }
 
@@ -897,6 +1019,7 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
     eraserMode,
     eraserSize,
     activePenSlot,
+    cropRegion,
   ]);
 
   const drawOverlayRef = useRef(drawOverlay);
@@ -1284,6 +1407,32 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
 
     // Select tool
     if (activeTool === 'select') {
+      if (selectMode === 'crop') {
+        if (selectedIds.length > 0) {
+          onSelectedIdsChange([]);
+        }
+        setCropRegion(null);
+        interactionRef.current = {
+          type: 'boxSelect',
+          pageId: targetPage.id,
+          offsetX: offX,
+          offsetY: offY,
+          startX: localPt.x,
+          startY: localPt.y,
+          curX: localPt.x,
+          curY: localPt.y,
+          isCrop: true,
+        };
+        boxSelectRectRef.current = {
+          offsetX: offX,
+          offsetY: offY,
+          box: { x: localPt.x, y: localPt.y, width: 0, height: 0 },
+          isCrop: true,
+        };
+        drawOverlay();
+        return;
+      }
+
       if (targetPage.id === page.id && selectionBBox && selectedIds.length > 0) {
         if (
           localPt.x >= selectionBBox.x &&
@@ -1965,6 +2114,7 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
         offsetX: mode.offsetX,
         offsetY: mode.offsetY,
         box: { x, y, width, height },
+        isCrop: mode.isCrop,
       };
       drawOverlay();
       return;
@@ -2221,6 +2371,20 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
       const width = Math.abs(mode.curX - mode.startX);
       const height = Math.abs(mode.curY - mode.startY);
       boxSelectRectRef.current = null;
+      if (mode.isCrop) {
+        if (width >= 10 && height >= 10) {
+          setCropRegion({
+            pageId: targetPage.id,
+            offsetX: mode.offsetX,
+            offsetY: mode.offsetY,
+            box: { x, y, width, height },
+          });
+        } else {
+          setCropRegion(null);
+        }
+        drawOverlay();
+        return;
+      }
       drawOverlay();
       if (width > 4 || height > 4) {
         const box = { x, y, width, height };
@@ -2266,59 +2430,309 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
     }
   };
 
-  // Paste image from clipboard directly onto active page
+  const captureCurrentCrop = useCallback(async () => {
+    if (!cropRegion) return null;
+    const targetPage = pages.find((p) => p.id === cropRegion.pageId) || page;
+    return captureBoardPageRegion({
+      elements: targetPage.elements,
+      template: targetPage.template,
+      gridSize: targetPage.gridSize || 32,
+      box: cropRegion.box,
+    });
+  }, [cropRegion, pages, page]);
+
+  const handleCropCopy = useCallback(async () => {
+    if (!cropRegion || cropBusy) return;
+    setCropBusy(true);
+    try {
+      const captured = await captureCurrentCrop();
+      if (!captured) return;
+      const sys = await copyDataUrlToSystemClipboard(captured.pngDataUrl);
+      setRegionClipboard({ ...captured, blobSize: sys.blobSize });
+      onNotify?.('Đã sao chép vùng ảnh (nhấn Ctrl+V để dán)');
+    } finally {
+      setCropBusy(false);
+    }
+  }, [cropRegion, cropBusy, captureCurrentCrop, onNotify]);
+
+  const handleCropCut = useCallback(async () => {
+    if (!cropRegion || cropBusy) return;
+    setCropBusy(true);
+    try {
+      const targetPage = pages.find((p) => p.id === cropRegion.pageId) || page;
+      const captured = await captureCurrentCrop();
+      if (!captured) return;
+      const sys = await copyDataUrlToSystemClipboard(captured.pngDataUrl);
+      setRegionClipboard({ ...captured, blobSize: sys.blobSize });
+
+      const nextElements = await cutRegionFromElements(targetPage.elements, cropRegion.box, {
+        backgroundFillColor: getTemplateColors(targetPage.template).bg,
+      });
+      onCommitPageElements(targetPage.id, nextElements);
+      setCropRegion(null);
+      onNotify?.('Đã cắt vùng ảnh (nhấn Ctrl+V để dán)');
+    } finally {
+      setCropBusy(false);
+    }
+  }, [cropRegion, cropBusy, pages, page, captureCurrentCrop, onCommitPageElements, onNotify]);
+
+  const handleCropExtractImage = useCallback(async () => {
+    if (!cropRegion || cropBusy) return;
+    setCropBusy(true);
+    try {
+      const targetPage = pages.find((p) => p.id === cropRegion.pageId) || page;
+      const captured = await captureCurrentCrop();
+      if (!captured) return;
+      const newImg: ImageItem = {
+        id: uid('img'),
+        type: 'image',
+        x: cropRegion.box.x + 24,
+        y: cropRegion.box.y + 24,
+        width: cropRegion.box.width,
+        height: cropRegion.box.height,
+        rotation: 0,
+        src: captured.dataUrl,
+        opacity: 1,
+      };
+      onCommitPageElements(targetPage.id, [...targetPage.elements, newImg]);
+      setCropRegion(null);
+      onSelectPage(targetPage.id);
+      onSelectTool('select');
+      onSelectModeChange?.('box');
+      onSelectedIdsChange([newImg.id]);
+      onNotify?.('Đã tách vùng thành ảnh di chuyển được');
+    } finally {
+      setCropBusy(false);
+    }
+  }, [
+    cropRegion,
+    cropBusy,
+    pages,
+    page,
+    captureCurrentCrop,
+    onCommitPageElements,
+    onSelectPage,
+    onSelectTool,
+    onSelectModeChange,
+    onSelectedIdsChange,
+    onNotify,
+  ]);
+
+  const handleCropDownload = useCallback(async () => {
+    if (!cropRegion || cropBusy) return;
+    setCropBusy(true);
+    try {
+      const captured = await captureCurrentCrop();
+      if (!captured) return;
+      downloadRegionDataUrl(captured.pngDataUrl, `vung-cat-${Date.now()}.png`);
+      onNotify?.('Đã tải ảnh vùng đã chọn');
+    } finally {
+      setCropBusy(false);
+    }
+  }, [cropRegion, cropBusy, captureCurrentCrop, onNotify]);
+
+  const pasteAppClipboardToPage = useCallback(() => {
+    const centerW = (canvasSize.width / 2 - viewport.offsetX) / viewport.zoom - activeOffsetX;
+    const centerH = (canvasSize.height / 2 - viewport.offsetY) / viewport.zoom - activeOffsetY;
+
+    const vecClip = getVectorClipboard();
+    if (vecClip && vecClip.length > 0) {
+      const clones = cloneVectorElementsForPaste(vecClip, 28, 28);
+      onCommitPageElements(page.id, [...page.elements, ...clones]);
+      onSelectedIdsChange(clones.map((c) => c.id));
+      onSelectTool('select');
+      if (selectMode === 'crop') onSelectModeChange?.('box');
+      setCropRegion(null);
+      onNotify?.(`Đã dán ${clones.length} đối tượng`);
+      return true;
+    }
+
+    const regClip = getRegionClipboard();
+    if (regClip) {
+      const newImg: ImageItem = {
+        id: uid('img'),
+        type: 'image',
+        x: centerW - regClip.width / 2,
+        y: centerH - regClip.height / 2,
+        width: regClip.width,
+        height: regClip.height,
+        rotation: 0,
+        src: regClip.dataUrl,
+        opacity: 1,
+      };
+      onCommitPageElements(page.id, [...page.elements, newImg]);
+      onSelectedIdsChange([newImg.id]);
+      onSelectTool('select');
+      if (selectMode === 'crop') onSelectModeChange?.('box');
+      setCropRegion(null);
+      onNotify?.('Đã dán ảnh vào trang hiện tại');
+      return true;
+    }
+
+    return false;
+  }, [
+    canvasSize,
+    viewport,
+    activeOffsetX,
+    activeOffsetY,
+    page.id,
+    page.elements,
+    selectMode,
+    onCommitPageElements,
+    onSelectedIdsChange,
+    onSelectTool,
+    onSelectModeChange,
+    onNotify,
+  ]);
+
+  // Keyboard shortcuts for Crop & Selection Copy/Cut (Ctrl+C, Ctrl+X, Esc)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (editingText) return;
+      const tag = (e.target as HTMLElement)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+
+      if (e.key === 'Escape' && cropRegion) {
+        e.preventDefault();
+        setCropRegion(null);
+        return;
+      }
+
+      const mod = e.ctrlKey || e.metaKey;
+      if (!mod) return;
+      const k = e.key.toLowerCase();
+
+      if (k === 'c') {
+        if (cropRegion) {
+          e.preventDefault();
+          void handleCropCopy();
+        } else if (activeTool === 'select' && selectedIds.length > 0) {
+          e.preventDefault();
+          const sel = page.elements.filter((el) => selectedIds.includes(el.id));
+          if (sel.length === 1 && sel[0].type === 'image') {
+            const imgEl = sel[0];
+            void copyDataUrlToSystemClipboard(imgEl.src).then((sys) => {
+              setRegionClipboard({
+                dataUrl: imgEl.src,
+                pngDataUrl: imgEl.src,
+                width: Math.round(Math.abs(imgEl.width)),
+                height: Math.round(Math.abs(imgEl.height)),
+                blobSize: sys.blobSize,
+                createdAt: Date.now(),
+              });
+            });
+          } else {
+            setVectorClipboard(sel);
+          }
+          onNotify?.(`Đã sao chép ${sel.length} mục`);
+        }
+      } else if (k === 'x') {
+        if (cropRegion) {
+          e.preventDefault();
+          void handleCropCut();
+        } else if (activeTool === 'select' && selectedIds.length > 0) {
+          e.preventDefault();
+          const sel = page.elements.filter((el) => selectedIds.includes(el.id));
+          setVectorClipboard(sel);
+          onCommitPageElements(
+            page.id,
+            page.elements.filter((el) => !selectedIds.includes(el.id))
+          );
+          onSelectedIdsChange([]);
+          onNotify?.(`Đã cắt ${sel.length} mục`);
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    editingText,
+    cropRegion,
+    activeTool,
+    selectedIds,
+    page.id,
+    page.elements,
+    handleCropCopy,
+    handleCropCut,
+    onCommitPageElements,
+    onSelectedIdsChange,
+    onNotify,
+  ]);
+
+  // Paste image / cropped region / copied vector items from clipboard onto active page
   useEffect(() => {
     const handlePaste = (e: ClipboardEvent) => {
+      if (editingText) return;
+      const tag = (document.activeElement as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+
       const items = e.clipboardData?.items;
-      if (!items) return;
-      for (const item of items) {
-        if (item.type.startsWith('image/')) {
-          const file = item.getAsFile();
-          if (!file) continue;
-          const reader = new FileReader();
-          reader.onload = () => {
-            const src = reader.result as string;
-            const img = new Image();
-            img.onload = () => {
-              const maxW = 460;
-              const scale = img.width > maxW ? maxW / img.width : 1;
-              const w = img.width * scale;
-              const h = img.height * scale;
-              const centerW = (canvasSize.width / 2 - viewport.offsetX) / viewport.zoom - activeOffsetX;
-              const centerH = (canvasSize.height / 2 - viewport.offsetY) / viewport.zoom - activeOffsetY;
-              const newImg: ImageItem = {
-                id: uid('img'),
-                type: 'image',
-                x: centerW - w / 2,
-                y: centerH - h / 2,
-                width: w,
-                height: h,
-                rotation: 0,
-                src,
-                opacity: 1,
+      if (items) {
+        for (const item of items) {
+          if (item.type.startsWith('image/')) {
+            const file = item.getAsFile();
+            if (!file) continue;
+            const regClip = getRegionClipboard();
+            if (regClip && regClip.blobSize && file.size === regClip.blobSize) {
+              pasteAppClipboardToPage();
+              return;
+            }
+            const reader = new FileReader();
+            reader.onload = () => {
+              const src = reader.result as string;
+              const img = new Image();
+              img.onload = () => {
+                const maxW = 480;
+                const scale = img.width > maxW ? maxW / img.width : 1;
+                const w = img.width * scale;
+                const h = img.height * scale;
+                const centerW = (canvasSize.width / 2 - viewport.offsetX) / viewport.zoom - activeOffsetX;
+                const centerH = (canvasSize.height / 2 - viewport.offsetY) / viewport.zoom - activeOffsetY;
+                const newImg: ImageItem = {
+                  id: uid('img'),
+                  type: 'image',
+                  x: centerW - w / 2,
+                  y: centerH - h / 2,
+                  width: w,
+                  height: h,
+                  rotation: 0,
+                  src,
+                  opacity: 1,
+                };
+                onCommitPageElements(page.id, [...page.elements, newImg]);
+                onSelectedIdsChange([newImg.id]);
+                onSelectTool('select');
+                if (selectMode === 'crop') onSelectModeChange?.('box');
+                setCropRegion(null);
               };
-              onCommitPageElements(page.id, [...page.elements, newImg]);
-              onSelectedIdsChange([newImg.id]);
-              onSelectTool('select');
+              img.src = src;
             };
-            img.src = src;
-          };
-          reader.readAsDataURL(file);
+            reader.readAsDataURL(file);
+            return;
+          }
         }
+      }
+
+      if (pasteAppClipboardToPage()) {
+        e.preventDefault();
       }
     };
     window.addEventListener('paste', handlePaste);
     return () => window.removeEventListener('paste', handlePaste);
   }, [
+    editingText,
     page.id,
     page.elements,
     canvasSize,
     viewport,
     activeOffsetX,
     activeOffsetY,
+    selectMode,
+    pasteAppClipboardToPage,
     onCommitPageElements,
     onSelectedIdsChange,
     onSelectTool,
+    onSelectModeChange,
   ]);
 
   // Ruler screen transform & interaction
@@ -2591,7 +3005,7 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
   if (spacePressed || activeTool === 'pan') {
     cursorClass = 'cursor-grab active:cursor-grabbing';
   } else if (activeTool === 'select') {
-    cursorClass = 'cursor-default';
+    cursorClass = selectMode === 'crop' ? 'cursor-crosshair' : 'cursor-default';
   } else if (activeTool === 'text') {
     cursorClass = 'cursor-text';
   } else if (activeTool === 'eraser') {
@@ -2689,6 +3103,114 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
           />
         </div>
       )}
+
+      {/* Quick Paste Floating Action when Region / Elements are in Clipboard */}
+      {activeTool === 'select' &&
+        hasAppClipboard &&
+        !cropRegion &&
+        selectedElements.length === 0 &&
+        !editingText && (
+          <div
+            onPointerDown={(e) => e.stopPropagation()}
+            className={`absolute ${
+              isCompact ? 'top-11' : 'top-3'
+            } left-1/2 -translate-x-1/2 z-30 flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-white/95 dark:bg-[#1B1F27]/95 backdrop-blur-md border border-emerald-300 dark:border-emerald-700 shadow-lg select-none`}
+          >
+            <button
+              type="button"
+              onClick={pasteAppClipboardToPage}
+              className="h-7 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+            >
+              <ClipboardPaste className="w-3.5 h-3.5" />
+              <span>Dán vùng đã cắt (Ctrl+V)</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setRegionClipboard(null);
+                setVectorClipboard(null);
+              }}
+              title="Xóa bộ nhớ tạm"
+              className="w-7 h-7 rounded-lg flex items-center justify-center text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
+      {/* Region Crop Floating Action Bar */}
+      {activeTool === 'select' &&
+        selectMode === 'crop' &&
+        cropRegion &&
+        !editingText && (() => {
+          const sx = (cropRegion.box.x + cropRegion.offsetX) * viewport.zoom + viewport.offsetX;
+          const sy = (cropRegion.box.y + cropRegion.offsetY) * viewport.zoom + viewport.offsetY;
+          const sw = cropRegion.box.width * viewport.zoom;
+          const sh = cropRegion.box.height * viewport.zoom;
+          const barLeft = Math.max(
+            12,
+            Math.min(canvasSize.width - 330, sx + sw / 2 - 160)
+          );
+          const preferBelow = sy + sh + 56 <= canvasSize.height;
+          const barTop = preferBelow
+            ? sy + sh + 10
+            : Math.max(12, sy - 50);
+          return (
+            <div
+              onPointerDown={(e) => e.stopPropagation()}
+              style={{ left: barLeft, top: barTop }}
+              className="absolute z-40 flex flex-wrap items-center gap-1 p-1.5 rounded-xl bg-slate-900/95 backdrop-blur-md border border-emerald-500/50 text-white shadow-2xl select-none"
+            >
+              <button
+                type="button"
+                disabled={cropBusy}
+                onClick={() => void handleCropCopy()}
+                title="Sao chép vùng ảnh (Ctrl+C)"
+                className="h-7 px-2.5 rounded-lg bg-white/10 hover:bg-blue-600 text-[11px] font-semibold flex items-center gap-1 cursor-pointer disabled:opacity-50 transition-colors"
+              >
+                <Copy className="w-3.5 h-3.5" />
+                <span>Sao chép</span>
+              </button>
+              <button
+                type="button"
+                disabled={cropBusy}
+                onClick={() => void handleCropCut()}
+                title="Cắt vùng ảnh khỏi trang (Ctrl+X)"
+                className="h-7 px-2.5 rounded-lg bg-white/10 hover:bg-amber-600 text-[11px] font-semibold flex items-center gap-1 cursor-pointer disabled:opacity-50 transition-colors"
+              >
+                <Scissors className="w-3.5 h-3.5" />
+                <span>Cắt</span>
+              </button>
+              <button
+                type="button"
+                disabled={cropBusy}
+                onClick={() => void handleCropExtractImage()}
+                title="Tách ngay thành ảnh có thể kéo & chỉnh kích thước"
+                className="h-7 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-[11px] font-semibold flex items-center gap-1 cursor-pointer disabled:opacity-50 transition-colors"
+              >
+                <ClipboardPaste className="w-3.5 h-3.5" />
+                <span>Tách ảnh</span>
+              </button>
+              <button
+                type="button"
+                disabled={cropBusy}
+                onClick={() => void handleCropDownload()}
+                title="Tải xuống vùng ảnh PNG"
+                className="w-7 h-7 rounded-lg bg-white/10 hover:bg-white/20 flex items-center justify-center cursor-pointer disabled:opacity-50"
+              >
+                <Download className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setCropRegion(null)}
+                title="Hủy chọn vùng (Esc)"
+                className="w-7 h-7 rounded-lg hover:bg-rose-500/30 text-slate-300 hover:text-white flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          );
+        })()}
 
       {/* Selection Style & Actions Floating Toolbar (viewport-safe top center) */}
       {activeTool === 'select' && selectedElements.length > 0 && !editingText && (
