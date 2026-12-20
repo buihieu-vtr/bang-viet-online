@@ -24,6 +24,7 @@ import {
   Minimize2,
   Minus,
   MousePointer2,
+  Palette,
   PanelBottom,
   Pen,
   Pencil,
@@ -331,7 +332,7 @@ export const SlideshowPresenterModal: React.FC<SlideshowPresenterModalProps> = (
 
   // Popovers & Panels
   const [openMenu, setOpenMenu] = useState<
-    'select' | 'pen' | 'highlighter' | 'eraser' | 'shape' | 'osnap' | null
+    'select' | 'pen' | 'highlighter' | 'eraser' | 'shape' | 'shapeColor' | 'osnap' | null
   >(null);
   const [dockVisible, setDockVisible] = useState(true);
   const [overviewOpen, setOverviewOpen] = useState(false);
@@ -1064,7 +1065,12 @@ export const SlideshowPresenterModal: React.FC<SlideshowPresenterModalProps> = (
     ? scratchElements.length > 0
     : current.page.elements.some((el) => !(el.type === 'image' && el.locked));
 
-  const restyleSelected = (patch: { color?: string; width?: number; lineStyle?: StrokeStyle }) => {
+  const restyleSelected = (patch: {
+    color?: string;
+    fillColor?: string;
+    width?: number;
+    lineStyle?: StrokeStyle;
+  }) => {
     if (activeSelectionIds.length === 0) return;
     const updater = (list: BoardElement[]) =>
       list.map((el) => {
@@ -1082,6 +1088,13 @@ export const SlideshowPresenterModal: React.FC<SlideshowPresenterModalProps> = (
           return {
             ...el,
             strokeColor: patch.color ?? el.strokeColor,
+            fillColor: patch.fillColor ?? el.fillColor,
+            fillOpacity:
+              patch.fillColor !== undefined
+                ? patch.fillColor === 'transparent'
+                  ? 0
+                  : Math.max(0.25, el.fillOpacity || 0.25)
+                : el.fillOpacity,
             strokeWidth: patch.width ?? el.strokeWidth,
             lineStyle: nextLs,
             dashed: nextLs !== 'solid',
@@ -1611,6 +1624,60 @@ export const SlideshowPresenterModal: React.FC<SlideshowPresenterModalProps> = (
                 {ls.label}
               </button>
             ))}
+            <div className="w-px h-4 bg-white/15 mx-0.5" />
+            <div className="flex items-center gap-0.5">
+              <button
+                type="button"
+                onClick={() => {
+                  const list = isScratchTarget ? scratchElements : current.page.elements;
+                  const first = list.find((el) => activeSelectionIds.includes(el.id));
+                  const curW =
+                    first?.type === 'shape'
+                      ? first.strokeWidth
+                      : first?.type === 'stroke'
+                        ? first.width
+                        : 3;
+                  restyleSelected({ width: Math.max(1, Number((curW - 1).toFixed(1))) });
+                }}
+                title="Giảm độ dày nét"
+                className="w-5 h-5 rounded bg-white/10 hover:bg-blue-600 text-[11px] font-bold flex items-center justify-center cursor-pointer"
+              >
+                -
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const list = isScratchTarget ? scratchElements : current.page.elements;
+                  const first = list.find((el) => activeSelectionIds.includes(el.id));
+                  const curW =
+                    first?.type === 'shape'
+                      ? first.strokeWidth
+                      : first?.type === 'stroke'
+                        ? first.width
+                        : 3;
+                  restyleSelected({ width: Math.min(20, Number((curW + 1).toFixed(1))) });
+                }}
+                title="Tăng độ dày nét"
+                className="w-5 h-5 rounded bg-white/10 hover:bg-blue-600 text-[11px] font-bold flex items-center justify-center cursor-pointer"
+              >
+                +
+              </button>
+            </div>
+            {(isScratchTarget ? scratchElements : current.page.elements).some(
+              (el) => activeSelectionIds.includes(el.id) && el.type === 'shape'
+            ) && (
+              <>
+                <div className="w-px h-4 bg-white/15 mx-0.5" />
+                <button
+                  type="button"
+                  onClick={() => restyleSelected({ fillColor: 'transparent' })}
+                  title="Bỏ tô nền hình"
+                  className="px-1.5 py-0.5 rounded bg-white/10 hover:bg-blue-600 text-[10px] font-medium cursor-pointer"
+                >
+                  ∅ Nền
+                </button>
+              </>
+            )}
             <button
               type="button"
               onClick={() => {
@@ -2019,6 +2086,34 @@ export const SlideshowPresenterModal: React.FC<SlideshowPresenterModalProps> = (
 
             {openMenu === 'shape' && (
               <div className="w-80 max-h-[72dvh] overflow-y-auto pr-0.5 space-y-3">
+                {/* Instant Color & Style Strip at top so users don't scroll past 27 shapes */}
+                <div className="flex items-center justify-between gap-2 pb-2 border-b border-white/10">
+                  <div className="flex items-center gap-1">
+                    {QUICK_INK_COLORS.map((c) => (
+                      <button
+                        key={c}
+                        type="button"
+                        onClick={() => setShapeStrokeColor(c)}
+                        title={`Màu viền hình: ${c}`}
+                        className={`w-4.5 h-4.5 rounded-full border cursor-pointer transition-transform ${
+                          shapeStrokeColor.toLowerCase() === c.toLowerCase()
+                            ? 'ring-2 ring-white scale-110 border-white'
+                            : 'border-white/30 hover:scale-105'
+                        }`}
+                        style={{ backgroundColor: c }}
+                      />
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setOpenMenu('shapeColor')}
+                    className="text-[11px] font-medium text-blue-400 hover:text-blue-300 flex items-center gap-1 shrink-0 cursor-pointer"
+                  >
+                    <Palette className="w-3 h-3" />
+                    Màu/Nền
+                  </button>
+                </div>
+
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-semibold">Hình học 2D &amp; Kỹ thuật</span>
                   <span className="text-[10px] text-emerald-400">Shift: 8 góc · Chuột phải: OSNAP</span>
@@ -2139,6 +2234,107 @@ export const SlideshowPresenterModal: React.FC<SlideshowPresenterModalProps> = (
                         backgroundColor: shapeFillColor === 'transparent' ? '#ffffff' : shapeFillColor,
                       }}
                     />
+                    Màu tô nền
+                  </button>
+                </div>
+
+                {shapeColorTab === 'stroke' ? (
+                  <ColorPalettePicker
+                    color={shapeStrokeColor}
+                    onChange={setShapeStrokeColor}
+                    customColors={customColors}
+                    onAddCustomColor={onAddCustomColor}
+                    onRemoveCustomColor={onRemoveCustomColor}
+                  />
+                ) : (
+                  <ColorPalettePicker
+                    color={shapeFillColor}
+                    onChange={setShapeFillColor}
+                    customColors={customColors}
+                    onAddCustomColor={onAddCustomColor}
+                    onRemoveCustomColor={onRemoveCustomColor}
+                    allowTransparent
+                  />
+                )}
+              </div>
+            )}
+
+            {openMenu === 'shapeColor' && (
+              <div className="w-76 space-y-3">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-semibold">Màu &amp; nét hình vẽ</span>
+                  <span className="text-[11px] font-mono-tabular text-slate-300">
+                    {shapeStrokeWidth} px
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-3 gap-1 p-1 rounded-lg bg-slate-800">
+                  {(
+                    [
+                      { id: 'solid', label: 'Nét liền' },
+                      { id: 'dashed', label: 'Nét đứt' },
+                      { id: 'dotted', label: 'Nét chấm' },
+                    ] as const
+                  ).map((st) => (
+                    <button
+                      key={st.id}
+                      type="button"
+                      onClick={() => setShapeLineStyle(st.id)}
+                      className={`py-1.5 rounded-md text-[11px] font-medium cursor-pointer ${
+                        shapeLineStyle === st.id ? 'bg-blue-600 text-white' : 'text-slate-300'
+                      }`}
+                    >
+                      {st.label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="space-y-1">
+                  <div className="flex justify-between text-[11px] text-slate-400">
+                    <span>Độ dày viền</span>
+                    <span className="font-mono-tabular text-white">{shapeStrokeWidth} px</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={1}
+                    max={16}
+                    step={0.5}
+                    value={shapeStrokeWidth}
+                    onChange={(e) => setShapeStrokeWidth(parseFloat(e.target.value))}
+                    className="w-full accent-blue-500 cursor-pointer"
+                  />
+                </div>
+
+                <div className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-slate-800">
+                  <button
+                    type="button"
+                    onClick={() => setShapeColorTab('stroke')}
+                    className={`py-1.5 text-[11px] font-semibold rounded-md flex items-center justify-center gap-1.5 cursor-pointer ${
+                      shapeColorTab === 'stroke' ? 'bg-slate-950 text-white' : 'text-slate-400'
+                    }`}
+                  >
+                    <span
+                      className="w-3 h-3 rounded-full border border-white/25"
+                      style={{ backgroundColor: shapeStrokeColor }}
+                    />
+                    Màu viền
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShapeColorTab('fill')}
+                    className={`py-1.5 text-[11px] font-semibold rounded-md flex items-center justify-center gap-1.5 cursor-pointer ${
+                      shapeColorTab === 'fill' ? 'bg-slate-950 text-white' : 'text-slate-400'
+                    }`}
+                  >
+                    <span
+                      className="w-3 h-3 rounded-xs border border-white/25 flex items-center justify-center text-[8px]"
+                      style={{
+                        backgroundColor:
+                          shapeFillColor === 'transparent' ? 'transparent' : shapeFillColor,
+                      }}
+                    >
+                      {shapeFillColor === 'transparent' ? '∅' : ''}
+                    </span>
                     Màu tô nền
                   </button>
                 </div>
@@ -2468,20 +2664,42 @@ export const SlideshowPresenterModal: React.FC<SlideshowPresenterModalProps> = (
               );
             })}
 
-            {/* Quick Pen Color Dots when Pen/Pencil is active */}
-            {(tool === 'pen' || tool === 'pencil') && (
+            {/* Quick Color Dots when Pen/Pencil OR Shape is active */}
+            {(tool === 'pen' || tool === 'pencil' || tool === 'shape') && (
               <div className="hidden md:flex items-center gap-1 pl-1 ml-0.5 border-l border-white/15 shrink-0">
-                {QUICK_INK_COLORS.slice(0, 4).map((c) => (
+                {QUICK_INK_COLORS.slice(0, tool === 'shape' ? 5 : 4).map((c) => {
+                  const isActive =
+                    tool === 'shape'
+                      ? shapeStrokeColor.toLowerCase() === c.toLowerCase()
+                      : penColor.toLowerCase() === c.toLowerCase();
+                  return (
+                    <button
+                      key={c}
+                      type="button"
+                      onClick={() => (tool === 'shape' ? setShapeStrokeColor(c) : setPenColor(c))}
+                      title={tool === 'shape' ? `Màu hình vẽ: ${c}` : `Màu bút: ${c}`}
+                      className={`w-4.5 h-4.5 rounded-full border cursor-pointer transition-transform ${
+                        isActive ? 'ring-2 ring-white border-white scale-110' : 'border-white/30'
+                      }`}
+                      style={{ backgroundColor: c }}
+                    />
+                  );
+                })}
+                {tool === 'shape' && (
                   <button
-                    key={c}
                     type="button"
-                    onClick={() => setPenColor(c)}
-                    className={`w-4.5 h-4.5 rounded-full border cursor-pointer ${
-                      penColor === c ? 'ring-2 ring-white border-white scale-110' : 'border-white/30'
+                    onClick={() => setOpenMenu((prev) => (prev === 'shapeColor' ? null : 'shapeColor'))}
+                    title="Chỉnh màu viền, tô nền, kiểu nét & độ dày hình vẽ"
+                    className={`h-7 px-1.5 ml-0.5 rounded-md flex items-center gap-1 text-[10px] font-medium cursor-pointer transition-colors ${
+                      openMenu === 'shapeColor'
+                        ? 'bg-blue-600 text-white'
+                        : 'bg-white/10 text-slate-200 hover:bg-white/20'
                     }`}
-                    style={{ backgroundColor: c }}
-                  />
-                ))}
+                  >
+                    <Palette className="w-3 h-3" />
+                    <span className="font-mono-tabular">{shapeStrokeWidth}px</span>
+                  </button>
+                )}
               </div>
             )}
 

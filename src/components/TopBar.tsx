@@ -31,7 +31,14 @@ import {
   Undo2,
   User as UserIcon,
 } from 'lucide-react';
-import { PaperTemplate, PenSlot, StrokeStyle, StylusSettings, ToolType } from '../types/inkboard';
+import {
+  PaperTemplate,
+  PenSlot,
+  ShapeType,
+  StrokeStyle,
+  StylusSettings,
+  ToolType,
+} from '../types/inkboard';
 import { ColorPalettePicker } from './ColorPalettePicker';
 
 const StrokePreviewSvg: React.FC<{
@@ -74,6 +81,15 @@ interface TopBarProps {
   activeTool: ToolType;
   onSelectPenSlot: (slot: PenSlot) => void;
   onUpdatePenSlot: (slot: PenSlot) => void;
+  activeShape: ShapeType;
+  shapeStrokeColor: string;
+  onShapeStrokeColorChange: (color: string) => void;
+  shapeFillColor: string;
+  onShapeFillColorChange: (color: string) => void;
+  shapeLineStyle: StrokeStyle;
+  onShapeLineStyleChange: (style: StrokeStyle) => void;
+  shapeStrokeWidth: number;
+  onShapeStrokeWidthChange: (width: number) => void;
   inkToShape: boolean;
   onToggleInkToShape: () => void;
   rulerVisible: boolean;
@@ -128,6 +144,15 @@ export const TopBar: React.FC<TopBarProps> = ({
   activeTool,
   onSelectPenSlot,
   onUpdatePenSlot,
+  activeShape,
+  shapeStrokeColor,
+  onShapeStrokeColorChange,
+  shapeFillColor,
+  onShapeFillColorChange,
+  shapeLineStyle,
+  onShapeLineStyleChange,
+  shapeStrokeWidth,
+  onShapeStrokeWidthChange,
   inkToShape,
   onToggleInkToShape,
   rulerVisible,
@@ -175,6 +200,9 @@ export const TopBar: React.FC<TopBarProps> = ({
   const [livePenInfo, setLivePenInfo] = useState<{ pressure: number; buttons: number; pointerType: string } | null>(null);
   const [editingSlotId, setEditingSlotId] = useState<string | null>(null);
   const [quickColorOpen, setQuickColorOpen] = useState(false);
+  const [shapeStyleOpen, setShapeStyleOpen] = useState(false);
+  const [shapeColorOpen, setShapeColorOpen] = useState(false);
+  const [shapeColorTab, setShapeColorTab] = useState<'stroke' | 'fill'>('stroke');
   const [editingTitle, setEditingTitle] = useState(false);
   const [draftTitle, setDraftTitle] = useState(title);
   const [toolsExpanded, setToolsExpanded] = useState<boolean>(() => {
@@ -203,6 +231,8 @@ export const TopBar: React.FC<TopBarProps> = ({
       if (!next) {
         setEditingSlotId(null);
         setQuickColorOpen(false);
+        setShapeStyleOpen(false);
+        setShapeColorOpen(false);
       }
       return next;
     });
@@ -253,6 +283,8 @@ export const TopBar: React.FC<TopBarProps> = ({
       if (!inSlots && !inPopover) {
         setEditingSlotId(null);
         setQuickColorOpen(false);
+        setShapeStyleOpen(false);
+        setShapeColorOpen(false);
       }
     };
     window.addEventListener('mousedown', handleClickOutside);
@@ -261,7 +293,18 @@ export const TopBar: React.FC<TopBarProps> = ({
 
   const isInkToolActive =
     activeTool === 'pen' || activeTool === 'pencil' || activeTool === 'highlighter';
+  const isShapeToolActive = activeTool === 'shape';
   const currentActiveSlot = penSlots.find((s) => s.id === activeSlotId) || penSlots[0];
+
+  useEffect(() => {
+    if (isShapeToolActive) {
+      setEditingSlotId(null);
+      setQuickColorOpen(false);
+    } else {
+      setShapeStyleOpen(false);
+      setShapeColorOpen(false);
+    }
+  }, [isShapeToolActive]);
 
   const commitTitle = () => {
     setEditingTitle(false);
@@ -342,54 +385,129 @@ export const TopBar: React.FC<TopBarProps> = ({
         );
       })}
 
-      {/* Quick Stroke Width & Line Style Trigger (Always visible!) */}
-      <button
-        type="button"
-        onClick={() => {
-          setQuickColorOpen(false);
-          setEditingSlotId((prev) =>
-            prev === currentActiveSlot.id ? null : currentActiveSlot.id
-          );
-        }}
-        title="Chế độ nét: chỉnh nét liền / nét đứt / nét chấm & độ dày to nhỏ tùy chỉnh"
-        className={`h-8 px-1.5 xl:px-2 rounded-lg flex items-center gap-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-          editingSlotId === currentActiveSlot.id
-            ? 'bg-white dark:bg-slate-900 text-blue-600 shadow-xs ring-2 ring-blue-600'
-            : 'text-slate-700 dark:text-slate-200 hover:bg-white/70 dark:hover:bg-slate-700/70'
-        }`}
-      >
-        <StrokePreviewSvg
-          style={currentActiveSlot.lineStyle || 'solid'}
-          color={currentActiveSlot.color}
-          strokeWidth={Math.min(4.2, Math.max(1.5, currentActiveSlot.width * 0.42))}
-          className="w-5 h-2.5 shrink-0"
-        />
-        <span className="font-mono-tabular text-[11px]">
-          {currentActiveSlot.width}px
-        </span>
-      </button>
+      {/* Quick Stroke Width & Line Style Trigger (Targets active Shape/Line when Shape tool is active, otherwise Pen) */}
+      {isShapeToolActive ? (
+        <div className="flex items-center gap-0.5 pl-1 ml-0.5 border-l border-slate-300 dark:border-slate-700 shrink-0">
+          <button
+            type="button"
+            onClick={() => {
+              setShapeColorOpen(false);
+              setShapeStyleOpen((v) => !v);
+            }}
+            title="Chỉnh nét & độ dày cho hình vẽ / đường thẳng"
+            className={`h-8 px-1.5 xl:px-2 rounded-lg flex items-center gap-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              shapeStyleOpen
+                ? 'bg-white dark:bg-slate-900 text-blue-600 shadow-xs ring-2 ring-blue-600'
+                : 'bg-blue-50/80 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 ring-1 ring-blue-500/30 hover:bg-blue-100/80 dark:hover:bg-blue-950/60'
+            }`}
+          >
+            <StrokePreviewSvg
+              style={shapeLineStyle}
+              color={shapeStrokeColor}
+              strokeWidth={Math.min(4.2, Math.max(1.5, shapeStrokeWidth * 0.42))}
+              className="w-5 h-2.5 shrink-0"
+            />
+            <span className="font-mono-tabular text-[11px]">{shapeStrokeWidth}px</span>
+          </button>
 
-      {/* Quick Custom Color Strip Trigger */}
-      <button
-        type="button"
-        onClick={() => {
-          setEditingSlotId(null);
-          setQuickColorOpen((v) => !v);
-        }}
-        title="Dải màu tự chọn cho bút đang dùng"
-        className={`h-8 px-1.5 xl:px-2 rounded-lg flex items-center gap-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-          quickColorOpen
-            ? 'bg-white dark:bg-slate-900 text-blue-600 shadow-xs ring-2 ring-blue-600'
-            : 'text-slate-600 dark:text-slate-300 hover:bg-white/70 dark:hover:bg-slate-700/70'
-        }`}
-      >
-        <span
-          className="w-3.5 h-3.5 rounded-full border border-black/20 dark:border-white/25 shrink-0"
-          style={{ backgroundColor: currentActiveSlot.color }}
-        />
-        <Palette className="w-3.5 h-3.5" />
-        <span className={compactMobile ? 'inline' : 'hidden sm:inline'}>Dải màu</span>
-      </button>
+          <button
+            type="button"
+            onClick={() => {
+              setShapeStyleOpen(false);
+              setShapeColorTab('fill');
+              setShapeColorOpen((v) => (shapeColorTab === 'fill' ? !v : true));
+            }}
+            title="Màu tô nền cho hình vẽ"
+            className={`h-8 px-1.5 xl:px-2 rounded-lg flex items-center gap-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              shapeColorOpen && shapeColorTab === 'fill'
+                ? 'bg-white dark:bg-slate-900 text-blue-600 shadow-xs ring-2 ring-blue-600'
+                : 'text-slate-700 dark:text-slate-200 hover:bg-white/70 dark:hover:bg-slate-700/70'
+            }`}
+          >
+            <span
+              className="w-3.5 h-3.5 rounded-xs border border-slate-300 dark:border-slate-600 shrink-0 flex items-center justify-center text-[9px]"
+              style={{
+                backgroundColor: shapeFillColor === 'transparent' ? 'transparent' : shapeFillColor,
+              }}
+            >
+              {shapeFillColor === 'transparent' ? '∅' : ''}
+            </span>
+            <span className={compactMobile ? 'inline' : 'hidden sm:inline'}>Tô nền</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setShapeStyleOpen(false);
+              setShapeColorTab('stroke');
+              setShapeColorOpen((v) => (shapeColorTab === 'stroke' ? !v : true));
+            }}
+            title="Dải màu viền / tô nền cho hình vẽ và đường thẳng"
+            className={`h-8 px-1.5 xl:px-2 rounded-lg flex items-center gap-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              shapeColorOpen && shapeColorTab === 'stroke'
+                ? 'bg-white dark:bg-slate-900 text-blue-600 shadow-xs ring-2 ring-blue-600'
+                : 'text-slate-700 dark:text-slate-200 hover:bg-white/70 dark:hover:bg-slate-700/70'
+            }`}
+          >
+            <span
+              className="w-3.5 h-3.5 rounded-full border border-black/20 dark:border-white/25 shrink-0"
+              style={{ backgroundColor: shapeStrokeColor }}
+            />
+            <Palette className="w-3.5 h-3.5" />
+            <span className={compactMobile ? 'inline' : 'hidden sm:inline'}>Dải màu</span>
+          </button>
+        </div>
+      ) : (
+        <>
+          <button
+            type="button"
+            onClick={() => {
+              setQuickColorOpen(false);
+              setEditingSlotId((prev) =>
+                prev === currentActiveSlot.id ? null : currentActiveSlot.id
+              );
+            }}
+            title="Chế độ nét: chỉnh nét liền / nét đứt / nét chấm & độ dày to nhỏ tùy chỉnh"
+            className={`h-8 px-1.5 xl:px-2 rounded-lg flex items-center gap-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              editingSlotId === currentActiveSlot.id
+                ? 'bg-white dark:bg-slate-900 text-blue-600 shadow-xs ring-2 ring-blue-600'
+                : 'text-slate-700 dark:text-slate-200 hover:bg-white/70 dark:hover:bg-slate-700/70'
+            }`}
+          >
+            <StrokePreviewSvg
+              style={currentActiveSlot.lineStyle || 'solid'}
+              color={currentActiveSlot.color}
+              strokeWidth={Math.min(4.2, Math.max(1.5, currentActiveSlot.width * 0.42))}
+              className="w-5 h-2.5 shrink-0"
+            />
+            <span className="font-mono-tabular text-[11px]">
+              {currentActiveSlot.width}px
+            </span>
+          </button>
+
+          {/* Quick Custom Color Strip Trigger */}
+          <button
+            type="button"
+            onClick={() => {
+              setEditingSlotId(null);
+              setQuickColorOpen((v) => !v);
+            }}
+            title="Dải màu tự chọn cho bút đang dùng"
+            className={`h-8 px-1.5 xl:px-2 rounded-lg flex items-center gap-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              quickColorOpen
+                ? 'bg-white dark:bg-slate-900 text-blue-600 shadow-xs ring-2 ring-blue-600'
+                : 'text-slate-600 dark:text-slate-300 hover:bg-white/70 dark:hover:bg-slate-700/70'
+            }`}
+          >
+            <span
+              className="w-3.5 h-3.5 rounded-full border border-black/20 dark:border-white/25 shrink-0"
+              style={{ backgroundColor: currentActiveSlot.color }}
+            />
+            <Palette className="w-3.5 h-3.5" />
+            <span className={compactMobile ? 'inline' : 'hidden sm:inline'}>Dải màu</span>
+          </button>
+        </>
+      )}
 
       <div className="w-px h-5 bg-slate-300 dark:bg-slate-700 mx-0.5 shrink-0" />
 
@@ -1081,11 +1199,296 @@ export const TopBar: React.FC<TopBarProps> = ({
       )}
 
       {/* Viewport-Safe Floating Popovers (never clipped by overflow-x-auto or narrow screens) */}
-      {(quickColorOpen || editingSlot) && (
+      {(quickColorOpen || editingSlot || shapeStyleOpen || shapeColorOpen) && (
         <div
           ref={slotPopoverRef}
           className="fixed inset-x-3 top-[90px] sm:inset-x-auto sm:left-1/2 sm:-translate-x-1/2 sm:w-80 max-h-[calc(100dvh-104px)] overflow-y-auto rounded-xl bg-white dark:bg-[#1B1F27] border border-slate-200 dark:border-slate-700 shadow-2xl p-3.5 z-50"
         >
+          {shapeColorOpen && (
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                  Màu hình vẽ &amp; đường thẳng
+                </span>
+                <span className="text-[10px] text-slate-500 font-mono-tabular">
+                  {activeShape === 'line' ? 'Đoạn thẳng' : activeShape === 'arrow' ? 'Mũi tên' : 'Hình học'}
+                </span>
+              </div>
+              <div className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-slate-100 dark:bg-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setShapeColorTab('stroke')}
+                  className={`py-1.5 text-[11px] font-semibold rounded-md flex items-center justify-center gap-1.5 cursor-pointer ${
+                    shapeColorTab === 'stroke'
+                      ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                      : 'text-slate-500'
+                  }`}
+                >
+                  <span
+                    className="w-3 h-3 rounded-full border border-black/15"
+                    style={{ backgroundColor: shapeStrokeColor }}
+                  />
+                  Màu viền / Nét
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShapeColorTab('fill')}
+                  className={`py-1.5 text-[11px] font-semibold rounded-md flex items-center justify-center gap-1.5 cursor-pointer ${
+                    shapeColorTab === 'fill'
+                      ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                      : 'text-slate-500'
+                  }`}
+                >
+                  <span
+                    className="w-3 h-3 rounded-xs border border-black/15 flex items-center justify-center text-[8px]"
+                    style={{
+                      backgroundColor: shapeFillColor === 'transparent' ? 'transparent' : shapeFillColor,
+                    }}
+                  >
+                    {shapeFillColor === 'transparent' ? '∅' : ''}
+                  </span>
+                  Màu tô nền
+                </button>
+              </div>
+              {shapeColorTab === 'stroke' ? (
+                <ColorPalettePicker
+                  color={shapeStrokeColor}
+                  onChange={onShapeStrokeColorChange}
+                  customColors={customColors}
+                  onAddCustomColor={onAddCustomColor}
+                  onRemoveCustomColor={onRemoveCustomColor}
+                />
+              ) : (
+                <ColorPalettePicker
+                  color={shapeFillColor}
+                  onChange={onShapeFillColorChange}
+                  customColors={customColors}
+                  onAddCustomColor={onAddCustomColor}
+                  onRemoveCustomColor={onRemoveCustomColor}
+                  allowTransparent
+                />
+              )}
+            </div>
+          )}
+
+          {shapeStyleOpen && (
+            <div className="space-y-3">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                  Tùy chỉnh nét hình &amp; đường thẳng
+                </span>
+                <span className="text-[11px] font-mono-tabular text-slate-500">
+                  {shapeStrokeWidth}px ·{' '}
+                  {shapeLineStyle === 'dashed'
+                    ? 'Nét đứt'
+                    : shapeLineStyle === 'dotted'
+                      ? 'Nét chấm'
+                      : 'Nét liền'}
+                </span>
+              </div>
+
+              <div
+                className={`h-11 rounded-lg border border-slate-200 dark:border-slate-700 flex items-center justify-center px-3 ${
+                  isGreenboard
+                    ? 'bg-[#274C43]'
+                    : isChalkboard
+                      ? 'bg-[#1B2027]'
+                      : 'bg-slate-50 dark:bg-slate-900'
+                }`}
+              >
+                <svg viewBox="0 0 240 36" className="w-full h-8 overflow-visible">
+                  <line
+                    x1="14"
+                    y1="18"
+                    x2="132"
+                    y2="18"
+                    stroke={shapeStrokeColor}
+                    strokeWidth={Math.min(18, Math.max(1, shapeStrokeWidth))}
+                    strokeLinecap="round"
+                    strokeDasharray={
+                      shapeLineStyle === 'dashed'
+                        ? `${Math.max(8, shapeStrokeWidth * 3.1)} ${Math.max(6, shapeStrokeWidth * 2.1)}`
+                        : shapeLineStyle === 'dotted'
+                          ? `0.1 ${Math.max(5.5, shapeStrokeWidth * 2.2)}`
+                          : undefined
+                    }
+                  />
+                  <rect
+                    x="154"
+                    y="6"
+                    width="68"
+                    height="24"
+                    rx="4"
+                    fill={shapeFillColor === 'transparent' ? 'none' : shapeFillColor}
+                    fillOpacity={0.28}
+                    stroke={shapeStrokeColor}
+                    strokeWidth={Math.min(12, Math.max(1, shapeStrokeWidth * 0.85))}
+                    strokeDasharray={
+                      shapeLineStyle === 'dashed'
+                        ? `${Math.max(6, shapeStrokeWidth * 2.6)} ${Math.max(4, shapeStrokeWidth * 1.8)}`
+                        : shapeLineStyle === 'dotted'
+                          ? `0.1 ${Math.max(4.5, shapeStrokeWidth * 2)}`
+                          : undefined
+                    }
+                  />
+                </svg>
+              </div>
+
+              <div>
+                <div className="text-[11px] text-slate-500 mb-1.5">Kiểu nét vẽ</div>
+                <div className="grid grid-cols-3 gap-1 p-1 rounded-lg bg-slate-100 dark:bg-slate-800">
+                  {(
+                    [
+                      { id: 'solid', label: 'Nét liền' },
+                      { id: 'dashed', label: 'Nét đứt' },
+                      { id: 'dotted', label: 'Nét chấm' },
+                    ] as const
+                  ).map((st) => {
+                    const active = shapeLineStyle === st.id;
+                    return (
+                      <button
+                        key={st.id}
+                        type="button"
+                        onClick={() => onShapeLineStyleChange(st.id)}
+                        className={`py-1.5 px-1.5 rounded-md flex flex-col items-center gap-1 text-[11px] font-medium transition-colors cursor-pointer ${
+                          active
+                            ? 'bg-white dark:bg-slate-900 text-blue-600 dark:text-blue-400 shadow-xs'
+                            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                        }`}
+                      >
+                        <StrokePreviewSvg
+                          style={st.id}
+                          color={active ? '#2563EB' : 'currentColor'}
+                          strokeWidth={2.4}
+                          className="w-7 h-2.5"
+                        />
+                        <span>{st.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <div className="flex items-center justify-between text-[11px] text-slate-500">
+                  <span>Độ dày nét viền</span>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onShapeStrokeWidthChange(Math.max(1, Number((shapeStrokeWidth - 0.5).toFixed(1))))
+                      }
+                      className="w-5 h-5 rounded bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold flex items-center justify-center cursor-pointer"
+                    >
+                      -
+                    </button>
+                    <span className="font-mono-tabular font-semibold text-slate-800 dark:text-slate-100 min-w-[40px] text-center">
+                      {shapeStrokeWidth} px
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onShapeStrokeWidthChange(Math.min(20, Number((shapeStrokeWidth + 0.5).toFixed(1))))
+                      }
+                      className="w-5 h-5 rounded bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold flex items-center justify-center cursor-pointer"
+                    >
+                      +
+                    </button>
+                  </div>
+                </div>
+                <div className="grid grid-cols-5 gap-1">
+                  {[1.5, 3, 5, 8, 12].map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => onShapeStrokeWidthChange(preset)}
+                      className={`h-8 rounded-lg border flex flex-col items-center justify-center gap-0.5 transition-colors cursor-pointer ${
+                        Math.abs(shapeStrokeWidth - preset) < 0.25
+                          ? 'border-blue-600 bg-blue-50 dark:bg-blue-950/50 text-blue-600 dark:text-blue-400'
+                          : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+                      }`}
+                    >
+                      <span
+                        className="rounded-full bg-current"
+                        style={{
+                          width: `${Math.min(13, Math.max(3, preset * 0.9))}px`,
+                          height: `${Math.min(13, Math.max(3, preset * 0.9))}px`,
+                        }}
+                      />
+                      <span className="text-[9px] font-mono-tabular leading-none">{preset}</span>
+                    </button>
+                  ))}
+                </div>
+                <input
+                  type="range"
+                  min={1}
+                  max={20}
+                  step={0.5}
+                  value={shapeStrokeWidth}
+                  onChange={(e) => onShapeStrokeWidthChange(parseFloat(e.target.value))}
+                  className="w-full accent-blue-600 cursor-pointer"
+                />
+              </div>
+
+              <div className="space-y-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+                <div className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-slate-100 dark:bg-slate-800">
+                  <button
+                    type="button"
+                    onClick={() => setShapeColorTab('stroke')}
+                    className={`py-1.5 text-[11px] font-semibold rounded-md flex items-center justify-center gap-1.5 cursor-pointer ${
+                      shapeColorTab === 'stroke'
+                        ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                        : 'text-slate-500'
+                    }`}
+                  >
+                    <span
+                      className="w-3 h-3 rounded-full border border-black/15"
+                      style={{ backgroundColor: shapeStrokeColor }}
+                    />
+                    Màu viền / Nét
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShapeColorTab('fill')}
+                    className={`py-1.5 text-[11px] font-semibold rounded-md flex items-center justify-center gap-1.5 cursor-pointer ${
+                      shapeColorTab === 'fill'
+                        ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                        : 'text-slate-500'
+                    }`}
+                  >
+                    <span
+                      className="w-3 h-3 rounded-xs border border-black/15 flex items-center justify-center text-[8px]"
+                      style={{
+                        backgroundColor: shapeFillColor === 'transparent' ? 'transparent' : shapeFillColor,
+                      }}
+                    >
+                      {shapeFillColor === 'transparent' ? '∅' : ''}
+                    </span>
+                    Màu tô nền
+                  </button>
+                </div>
+                {shapeColorTab === 'stroke' ? (
+                  <ColorPalettePicker
+                    color={shapeStrokeColor}
+                    onChange={onShapeStrokeColorChange}
+                    customColors={customColors}
+                    onAddCustomColor={onAddCustomColor}
+                    onRemoveCustomColor={onRemoveCustomColor}
+                  />
+                ) : (
+                  <ColorPalettePicker
+                    color={shapeFillColor}
+                    onChange={onShapeFillColorChange}
+                    customColors={customColors}
+                    onAddCustomColor={onAddCustomColor}
+                    onRemoveCustomColor={onRemoveCustomColor}
+                    allowTransparent
+                  />
+                )}
+              </div>
+            </div>
+          )}
+
           {quickColorOpen && (
             <ColorPalettePicker
               label={`Màu bút (${currentActiveSlot.label})`}

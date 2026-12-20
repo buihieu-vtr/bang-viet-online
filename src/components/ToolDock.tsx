@@ -18,6 +18,7 @@ import {
   Maximize,
   Minus,
   MousePointer2,
+  Palette,
   Pen,
   Pencil,
   Plus,
@@ -148,7 +149,9 @@ export const ToolDock: React.FC<ToolDockProps> = ({
   osnap,
   onToggleOsnap,
 }) => {
-  const [openMenu, setOpenMenu] = useState<'select' | 'highlighter' | 'eraser' | 'shape' | 'insert' | null>(null);
+  const [openMenu, setOpenMenu] = useState<
+    'select' | 'highlighter' | 'eraser' | 'shape' | 'shapeColor' | 'insert' | null
+  >(null);
   const [shapeColorTab, setShapeColorTab] = useState<'stroke' | 'fill'>('stroke');
   const [localCompact, setLocalCompact] = useState(() =>
     typeof window !== 'undefined'
@@ -156,6 +159,7 @@ export const ToolDock: React.FC<ToolDockProps> = ({
       : false
   );
   const dockRef = useRef<HTMLDivElement>(null);
+  const quickShapeBarRef = useRef<HTMLDivElement>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -175,6 +179,7 @@ export const ToolDock: React.FC<ToolDockProps> = ({
       if (
         dockRef.current &&
         !dockRef.current.contains(target) &&
+        (!quickShapeBarRef.current || !quickShapeBarRef.current.contains(target)) &&
         (!popoverRef.current || !popoverRef.current.contains(target))
       ) {
         setOpenMenu(null);
@@ -567,6 +572,34 @@ export const ToolDock: React.FC<ToolDockProps> = ({
         {/* Popover: Shapes Palette */}
         {openMenu === 'shape' && (
           <div className={`${isCompact ? 'w-full' : 'w-76 max-h-[75dvh] overflow-y-auto'} rounded-xl bg-white dark:bg-[#1B1F27] border border-slate-200 dark:border-slate-700 shadow-xl p-3 space-y-3`}>
+            {/* Compact instant color strip right at top so users don't have to scroll past 27 shapes */}
+            <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-100 dark:border-slate-800">
+              <div className="flex items-center gap-1">
+                {['#0F172A', '#FFFFFF', '#DC2626', '#2563EB', '#16A34A', '#FACC15'].map((c) => (
+                  <button
+                    key={c}
+                    type="button"
+                    onClick={() => onShapeStrokeColorChange(c)}
+                    title={`Đổi màu viền: ${c}`}
+                    className={`w-5 h-5 rounded-full border cursor-pointer transition-transform ${
+                      shapeStrokeColor.toLowerCase() === c.toLowerCase()
+                        ? 'ring-2 ring-blue-500 scale-110 border-white'
+                        : 'border-black/20 dark:border-white/25 hover:scale-105'
+                    }`}
+                    style={{ backgroundColor: c }}
+                  />
+                ))}
+              </div>
+              <button
+                type="button"
+                onClick={() => setOpenMenu('shapeColor')}
+                className="text-[11px] font-medium text-blue-600 dark:text-blue-400 hover:underline flex items-center gap-1 shrink-0 cursor-pointer"
+              >
+                <Palette className="w-3 h-3" />
+                Màu/Nền
+              </button>
+            </div>
+
             <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
               Hình học 2D &amp; Ký hiệu
             </div>
@@ -764,6 +797,77 @@ export const ToolDock: React.FC<ToolDockProps> = ({
           </div>
         )}
 
+        {/* Popover: Dedicated Shape/Line Color & Fill Picker */}
+        {openMenu === 'shapeColor' && (
+          <div className={`${isCompact ? 'w-full' : 'w-76 max-h-[75dvh] overflow-y-auto'} rounded-xl bg-white dark:bg-[#1B1F27] border border-slate-200 dark:border-slate-700 shadow-xl p-3 space-y-3`}>
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                Màu sắc hình vẽ &amp; đường thẳng
+              </span>
+              <span className="text-[11px] font-mono-tabular text-slate-500">
+                {shapeStrokeWidth}px
+              </span>
+            </div>
+
+            <div className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-slate-100 dark:bg-slate-800">
+              <button
+                type="button"
+                onClick={() => setShapeColorTab('stroke')}
+                className={`py-1.5 text-[11px] font-semibold rounded-md flex items-center justify-center gap-1.5 cursor-pointer ${
+                  shapeColorTab === 'stroke'
+                    ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                    : 'text-slate-500'
+                }`}
+              >
+                <span
+                  className="w-3 h-3 rounded-full border border-black/15"
+                  style={{ backgroundColor: shapeStrokeColor }}
+                />
+                Màu viền / Nét
+              </button>
+              <button
+                type="button"
+                onClick={() => setShapeColorTab('fill')}
+                className={`py-1.5 text-[11px] font-semibold rounded-md flex items-center justify-center gap-1.5 cursor-pointer ${
+                  shapeColorTab === 'fill'
+                    ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                    : 'text-slate-500'
+                }`}
+              >
+                <span
+                  className="w-3 h-3 rounded-xs border border-black/15 flex items-center justify-center text-[8px]"
+                  style={{
+                    backgroundColor:
+                      shapeFillColor === 'transparent' ? 'transparent' : shapeFillColor,
+                  }}
+                >
+                  {shapeFillColor === 'transparent' ? '∅' : ''}
+                </span>
+                Màu tô nền
+              </button>
+            </div>
+
+            {shapeColorTab === 'stroke' ? (
+              <ColorPalettePicker
+                color={shapeStrokeColor}
+                onChange={onShapeStrokeColorChange}
+                customColors={customColors}
+                onAddCustomColor={onAddCustomColor}
+                onRemoveCustomColor={onRemoveCustomColor}
+              />
+            ) : (
+              <ColorPalettePicker
+                color={shapeFillColor}
+                onChange={onShapeFillColorChange}
+                customColors={customColors}
+                onAddCustomColor={onAddCustomColor}
+                onRemoveCustomColor={onRemoveCustomColor}
+                allowTransparent
+              />
+            )}
+          </div>
+        )}
+
         {/* Popover: Insert Menu */}
         {openMenu === 'insert' && (
           <div className={`${isCompact ? 'w-full' : 'w-64 max-h-[75dvh] overflow-y-auto'} rounded-xl bg-white dark:bg-[#1B1F27] border border-slate-200 dark:border-slate-700 shadow-xl p-2.5 space-y-1.5`}>
@@ -884,6 +988,7 @@ export const ToolDock: React.FC<ToolDockProps> = ({
       {/* Quick Floating Bar for Active Shape Tool (Line Style, Quick Shapes, Width & Color) */}
       {activeTool === 'shape' && !hasSelection && (
         <div
+          ref={quickShapeBarRef}
           className={`absolute z-25 flex items-center gap-1 rounded-xl bg-white/95 dark:bg-[#161920]/95 backdrop-blur-md border border-slate-200 dark:border-slate-800 shadow-lg select-none px-2 py-1 max-w-[calc(100%-16px)] overflow-x-auto no-scrollbar ${
             isCompact ? 'top-11 left-1/2 -translate-x-1/2' : 'top-3 left-1/2 -translate-x-1/2'
           }`}
@@ -974,16 +1079,54 @@ export const ToolDock: React.FC<ToolDockProps> = ({
             </button>
           </div>
 
+          <div className="w-px h-4 bg-slate-200 dark:bg-slate-700 mx-0.5 shrink-0" />
+
+          {/* Quick 1-click Color Dots for Shapes & Straight Lines */}
+          <div className="flex items-center gap-1 shrink-0">
+            {['#0F172A', '#FFFFFF', '#DC2626', '#2563EB', '#16A34A', '#FACC15'].map((c) => {
+              const active = shapeStrokeColor.toLowerCase() === c.toLowerCase();
+              return (
+                <button
+                  key={c}
+                  type="button"
+                  title={`Màu viền hình: ${c}`}
+                  onClick={() => onShapeStrokeColorChange(c)}
+                  className={`w-4.5 h-4.5 rounded-full border shrink-0 cursor-pointer transition-transform ${
+                    active
+                      ? 'ring-2 ring-blue-600 scale-110 border-white'
+                      : 'border-black/20 dark:border-white/25 hover:scale-105'
+                  }`}
+                  style={{ backgroundColor: c }}
+                />
+              );
+            })}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setOpenMenu((m) => (m === 'shapeColor' ? null : 'shapeColor'))}
+            title="Chọn màu viền & màu tô nền tự do cho hình vẽ / đường thẳng"
+            className={`h-7 px-1.5 rounded-lg flex items-center gap-1 text-[11px] font-medium shrink-0 cursor-pointer transition-colors ${
+              openMenu === 'shapeColor'
+                ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 ring-1 ring-blue-500/40'
+                : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+            }`}
+          >
+            <Palette className="w-3.5 h-3.5" />
+            <span className="hidden md:inline">Màu</span>
+          </button>
+
           <button
             type="button"
             onClick={() => setOpenMenu((m) => (m === 'shape' ? null : 'shape'))}
-            title="Mở bảng hình học & màu sắc"
-            className="h-7 px-1.5 rounded-lg flex items-center gap-1 text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 shrink-0 cursor-pointer"
+            title="Mở bảng hình học 2D/3D đầy đủ"
+            className={`h-7 px-1.5 rounded-lg flex items-center gap-1 text-[11px] font-medium shrink-0 cursor-pointer transition-colors ${
+              openMenu === 'shape'
+                ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 ring-1 ring-blue-500/40'
+                : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+            }`}
           >
-            <span
-              className="w-3.5 h-3.5 rounded-full border border-black/20 dark:border-white/25"
-              style={{ backgroundColor: shapeStrokeColor }}
-            />
+            <Shapes className="w-3.5 h-3.5" />
             <span className="hidden md:inline">Thêm</span>
           </button>
 
