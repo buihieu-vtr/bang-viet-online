@@ -1307,6 +1307,15 @@ export default function App() {
           setPenSlots((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
           setActiveTool(updated.tool);
         }}
+        activeShape={activeShape}
+        shapeStrokeColor={shapeStrokeColor}
+        onShapeStrokeColorChange={setShapeStrokeColor}
+        shapeFillColor={shapeFillColor}
+        onShapeFillColorChange={setShapeFillColor}
+        shapeLineStyle={shapeLineStyle}
+        onShapeLineStyleChange={setShapeLineStyle}
+        shapeStrokeWidth={shapeStrokeWidth}
+        onShapeStrokeWidthChange={setShapeStrokeWidth}
         inkToShape={inkToShape}
         onToggleInkToShape={() => setInkToShape((v) => !v)}
         rulerVisible={ruler.visible}
