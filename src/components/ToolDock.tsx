@@ -100,7 +100,25 @@ const SHAPE_OPTIONS: { id: ShapeType; label: string; icon: React.ReactNode }[] =
   { id: 'roundedRect', label: 'Bo góc', icon: <Square className="w-4 h-4 rounded-sm" /> },
   { id: 'ellipse', label: 'Hình tròn / Elip', icon: <Circle className="w-4 h-4" /> },
   { id: 'triangle', label: 'Tam giác cân', icon: <Triangle className="w-4 h-4" /> },
-  { id: 'rightTriangle', label: 'Tam giác vuông', icon: <Triangle className="w-4 h-4" /> },
+  {
+    id: 'rightTriangle',
+    label: 'Tam giác vuông',
+    icon: (
+      <svg
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth={2}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        className="w-4 h-4"
+        aria-hidden="true"
+      >
+        <path d="M5 4v16h16Z" />
+        <path d="M5 15h5v5" />
+      </svg>
+    ),
+  },
   { id: 'diamond', label: 'Hình thoi', icon: <Diamond className="w-4 h-4" /> },
   { id: 'star', label: 'Ngôi sao', icon: <Star className="w-4 h-4" /> },
   { id: 'axes', label: 'Hệ trục Oxy', icon: <Axis3D className="w-4 h-4" /> },

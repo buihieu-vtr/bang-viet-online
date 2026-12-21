@@ -49,12 +49,23 @@ export interface ShapeVertex {
   x: number;
   y: number;
   label?: string;
+  color?: string;
+  size?: number;
 }
 
 export interface ShapeEdge {
   a: number;
   b: number;
   hidden?: boolean;
+  color?: string;
+  width?: number;
+  lineStyle?: StrokeStyle;
+}
+
+export interface ShapeSubpartSelection {
+  shapeId: string;
+  vertices: number[];
+  edges: number[];
 }
 
 export type SpatialShapeKind =

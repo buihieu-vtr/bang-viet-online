@@ -124,6 +124,165 @@ export function isSpatialShapeType(shapeType: ShapeType): shapeType is SpatialSh
   return SPATIAL_SET.has(shapeType);
 }
 
+export function hasEditableVertices(shape: ShapeItem): boolean {
+  return Boolean(
+    shape.vertices &&
+      shape.vertices.length > 0 &&
+      (isSpatialShapeType(shape.shapeType) || (shape.edges && shape.edges.length > 0))
+  );
+}
+
+export function canEditShapeSubparts(shape: ShapeItem): boolean {
+  if (hasEditableVertices(shape)) return true;
+  return (
+    shape.shapeType === 'line' ||
+    shape.shapeType === 'arrow' ||
+    shape.shapeType === 'doubleArrow' ||
+    shape.shapeType === 'rect' ||
+    shape.shapeType === 'roundedRect' ||
+    shape.shapeType === 'triangle' ||
+    shape.shapeType === 'rightTriangle' ||
+    shape.shapeType === 'diamond' ||
+    shape.shapeType === 'star'
+  );
+}
+
+function rotatePointAround(
+  p: { x: number; y: number },
+  cx: number,
+  cy: number,
+  deg: number
+): { x: number; y: number } {
+  if (!deg) return { x: p.x, y: p.y };
+  const rad = (deg * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  const dx = p.x - cx;
+  const dy = p.y - cy;
+  return { x: cx + dx * cos - dy * sin, y: cy + dx * sin + dy * cos };
+}
+
+export function ensureShapeEditableGeometry(shape: ShapeItem): ShapeItem {
+  if (hasEditableVertices(shape)) return shape;
+
+  const x = shape.width >= 0 ? shape.x : shape.x + shape.width;
+  const y = shape.height >= 0 ? shape.y : shape.y + shape.height;
+  const w = Math.abs(shape.width);
+  const h = Math.abs(shape.height);
+  const cx = x + w / 2;
+  const cy = y + h / 2;
+  const rot = shape.rotation || 0;
+  const mk = (px: number, py: number, label?: string): ShapeVertex => {
+    const rp = rotatePointAround({ x: px, y: py }, cx, cy, rot);
+    return label ? { x: rp.x, y: rp.y, label } : { x: rp.x, y: rp.y };
+  };
+
+  let verts: ShapeVertex[] = [];
+  let edges: ShapeEdge[] = [];
+  let faces: number[][] = [];
+  const defaultHidden = shape.lineStyle === 'dashed' || Boolean(shape.dashed);
+  const defaultStyle = shape.lineStyle;
+
+  if (
+    shape.shapeType === 'line' ||
+    shape.shapeType === 'arrow' ||
+    shape.shapeType === 'doubleArrow'
+  ) {
+    verts = [mk(shape.x, shape.y, 'A'), mk(shape.x + shape.width, shape.y + shape.height, 'B')];
+    edges = [
+      {
+        a: 0,
+        b: 1,
+        hidden: defaultHidden,
+        ...(defaultStyle ? { lineStyle: defaultStyle } : {}),
+      },
+    ];
+  } else if (shape.shapeType === 'triangle') {
+    verts = [mk(x + w / 2, y, 'A'), mk(x, y + h, 'B'), mk(x + w, y + h, 'C')];
+    edges = [0, 1, 2].map((i) => ({ a: i, b: (i + 1) % 3, hidden: defaultHidden }));
+    faces = [[0, 1, 2]];
+  } else if (shape.shapeType === 'rightTriangle') {
+    verts = [mk(x, y, 'A'), mk(x, y + h, 'B'), mk(x + w, y + h, 'C')];
+    edges = [0, 1, 2].map((i) => ({ a: i, b: (i + 1) % 3, hidden: defaultHidden }));
+    faces = [[0, 1, 2]];
+  } else if (shape.shapeType === 'rect' || shape.shapeType === 'roundedRect') {
+    verts = [mk(x, y, 'A'), mk(x + w, y, 'B'), mk(x + w, y + h, 'C'), mk(x, y + h, 'D')];
+    edges = [0, 1, 2, 3].map((i) => ({ a: i, b: (i + 1) % 4, hidden: defaultHidden }));
+    faces = [[0, 1, 2, 3]];
+  } else if (shape.shapeType === 'diamond') {
+    verts = [mk(cx, y, 'A'), mk(x + w, cy, 'B'), mk(cx, y + h, 'C'), mk(x, cy, 'D')];
+    edges = [0, 1, 2, 3].map((i) => ({ a: i, b: (i + 1) % 4, hidden: defaultHidden }));
+    faces = [[0, 1, 2, 3]];
+  } else if (shape.shapeType === 'star') {
+    const spikes = 5;
+    const outerR = Math.min(w, h) / 2;
+    const innerR = outerR * 0.44;
+    const base = Math.max(1, Math.min(w, h));
+    for (let i = 0; i < spikes * 2; i++) {
+      const r = i % 2 === 0 ? outerR : innerR;
+      const angle = (i * Math.PI) / spikes - Math.PI / 2;
+      const px = cx + Math.cos(angle) * r * (w / base);
+      const py = cy + Math.sin(angle) * r * (h / base);
+      verts.push(mk(px, py));
+    }
+    edges = verts.map((_, i) => ({ a: i, b: (i + 1) % verts.length, hidden: defaultHidden }));
+    faces = [verts.map((_, i) => i)];
+  } else {
+    return shape;
+  }
+
+  return withRecomputedSpatialBBox({
+    ...shape,
+    rotation: 0,
+    vertices: verts,
+    edges,
+    faces,
+  });
+}
+
+export function hitTestShapeSubpart(
+  shape: ShapeItem,
+  pt: { x: number; y: number },
+  zoom: number
+): { kind: 'vertex' | 'edge'; index: number } | null {
+  if (!canEditShapeSubparts(shape)) return null;
+  const mat = hasEditableVertices(shape) ? shape : ensureShapeEditableGeometry(shape);
+  const verts = mat.vertices;
+  if (!verts || verts.length === 0) return null;
+
+  const vertTol = Math.max(10, 14 / Math.max(0.25, zoom));
+  let bestVert = -1;
+  let bestVertDist = vertTol;
+  for (let i = 0; i < verts.length; i++) {
+    const d = dist(pt, verts[i]);
+    if (d <= bestVertDist) {
+      bestVertDist = d;
+      bestVert = i;
+    }
+  }
+  if (bestVert >= 0) return { kind: 'vertex', index: bestVert };
+
+  const edges = mat.edges || [];
+  const edgeTol = Math.max(8, 10 / Math.max(0.25, zoom));
+  let bestEdge = -1;
+  let bestEdgeDist = Infinity;
+  for (let i = 0; i < edges.length; i++) {
+    const edge = edges[i];
+    const a = verts[edge.a];
+    const b = verts[edge.b];
+    if (!a || !b) continue;
+    const d = distToSegment(pt, a, b).distance;
+    const tol = Math.max(edgeTol, (edge.width ?? shape.strokeWidth) * 0.8 + 4 / Math.max(0.25, zoom));
+    if (d <= tol && d < bestEdgeDist) {
+      bestEdgeDist = d;
+      bestEdge = i;
+    }
+  }
+  if (bestEdge >= 0) return { kind: 'edge', index: bestEdge };
+
+  return null;
+}
+
 function ptFromRatio(
   bx: number,
   by: number,
@@ -1075,6 +1234,29 @@ export function renderSpatialShape(ctx: CanvasRenderingContext2D, shape: ShapeIt
 
   // Draw edges (hidden edges dashed first, then visible solid/styled edges on top)
   const edges = shape.edges || [];
+  const drawEdgeArrowHead = (
+    fromX: number,
+    fromY: number,
+    toX: number,
+    toY: number,
+    size: number
+  ) => {
+    const ang = Math.atan2(toY - fromY, toX - fromX);
+    ctx.setLineDash([]);
+    ctx.beginPath();
+    ctx.moveTo(toX, toY);
+    ctx.lineTo(
+      toX - size * Math.cos(ang - Math.PI / 6),
+      toY - size * Math.sin(ang - Math.PI / 6)
+    );
+    ctx.moveTo(toX, toY);
+    ctx.lineTo(
+      toX - size * Math.cos(ang + Math.PI / 6),
+      toY - size * Math.sin(ang + Math.PI / 6)
+    );
+    ctx.stroke();
+  };
+
   for (const passHidden of [true, false]) {
     for (const edge of edges) {
       const isHidden = Boolean(edge.hidden);
@@ -1082,13 +1264,44 @@ export function renderSpatialShape(ctx: CanvasRenderingContext2D, shape: ShapeIt
       const a = verts[edge.a];
       const b = verts[edge.b];
       if (!a || !b) continue;
+      const edgeSw = Math.max(1, edge.width ?? sw);
+      const edgeColor = edge.color ?? shape.strokeColor;
+      const edgeStyle = edge.lineStyle ?? userStyle;
+      const useHiddenDash = edge.lineStyle ? false : isHidden;
       ctx.save();
-      if (isHidden) ctx.globalAlpha = 0.78;
-      applyEdgeDash(ctx, userStyle, sw, isHidden);
+      ctx.strokeStyle = edgeColor;
+      ctx.lineWidth = edgeSw;
+      if (isHidden && !edge.lineStyle) ctx.globalAlpha = 0.78;
+      applyEdgeDash(ctx, edgeStyle, edgeSw, useHiddenDash);
       ctx.beginPath();
       ctx.moveTo(a.x, a.y);
       ctx.lineTo(b.x, b.y);
       ctx.stroke();
+      if (shape.shapeType === 'arrow') {
+        drawEdgeArrowHead(a.x, a.y, b.x, b.y, Math.max(12, edgeSw * 3.8));
+      } else if (shape.shapeType === 'doubleArrow') {
+        const hs = Math.max(12, edgeSw * 3.8);
+        drawEdgeArrowHead(a.x, a.y, b.x, b.y, hs);
+        drawEdgeArrowHead(b.x, b.y, a.x, a.y, hs);
+      }
+      ctx.restore();
+    }
+  }
+
+  // Right-angle corner mark for rightTriangle when angle at vertex B (idx 1) is near 90°
+  if (shape.shapeType === 'rightTriangle' && verts.length >= 3) {
+    const [A, B, C] = verts;
+    const ux = A.x - B.x;
+    const uy = A.y - B.y;
+    const vx = C.x - B.x;
+    const vy = C.y - B.y;
+    const lu = Math.hypot(ux, uy);
+    const lv = Math.hypot(vx, vy);
+    if (lu > 8 && lv > 8 && Math.abs((ux * vx + uy * vy) / (lu * lv)) < 0.08) {
+      ctx.save();
+      ctx.lineWidth = Math.max(1.1, sw * 0.72);
+      ctx.globalAlpha = 0.85;
+      drawRightAngleCorner(ctx, B, A, C, Math.min(14, sw * 4.5));
       ctx.restore();
     }
   }
@@ -1180,6 +1393,19 @@ export function renderSpatialShape(ctx: CanvasRenderingContext2D, shape: ShapeIt
     ctx.restore();
   }
 
+  // Draw explicitly styled vertices (color/size overrides)
+  for (const v of verts) {
+    if (v.color || v.size) {
+      ctx.save();
+      ctx.setLineDash([]);
+      ctx.fillStyle = v.color || shape.strokeColor;
+      ctx.beginPath();
+      ctx.arc(v.x, v.y, v.size || Math.max(3.5, sw * 1.2), 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+
   // Optional vertex labels
   if (showLabels) {
     const cx = verts.reduce((s, v) => s + v.x, 0) / verts.length;
@@ -1189,7 +1415,14 @@ export function renderSpatialShape(ctx: CanvasRenderingContext2D, shape: ShapeIt
       const dx = v.x - cx;
       const dy = v.y - cy;
       const d = Math.hypot(dx, dy) || 1;
-      drawLabelText(v.label, v.x, v.y, (dx / d) * 14, (dy / d) * 14);
+      ctx.save();
+      ctx.setLineDash([]);
+      ctx.font = `700 ${Math.max(13, Math.min(20, 12 + sw))}px "DM Sans", sans-serif`;
+      ctx.fillStyle = v.color || shape.strokeColor;
+      ctx.textBaseline = 'middle';
+      ctx.textAlign = 'center';
+      ctx.fillText(v.label, v.x + (dx / d) * 14, v.y + (dy / d) * 14);
+      ctx.restore();
     }
   }
 
@@ -1290,10 +1523,25 @@ export function renderSpatialShapeToSvg(el: ShapeItem): string {
     const a = verts[edge.a];
     const b = verts[edge.b];
     if (!a || !b) continue;
-    const dash = edge.hidden ? 'stroke-dasharray="7,5" stroke-opacity="0.78"' : '';
+    const edgeColor = edge.color ?? stroke;
+    const edgeSw = Math.max(1, edge.width ?? sw);
+    const edgeStyle = edge.lineStyle ?? (edge.hidden ? 'dashed' : 'solid');
+    const dash =
+      edgeStyle === 'dashed'
+        ? `stroke-dasharray="${Math.max(7, edgeSw * 2.8)},${Math.max(5, edgeSw * 2)}"${edge.hidden && !edge.lineStyle ? ' stroke-opacity="0.78"' : ''}`
+        : edgeStyle === 'dotted'
+          ? `stroke-dasharray="0.1,${Math.max(5, edgeSw * 2)}"`
+          : '';
     lines.push(
-      `<line x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}" stroke="${stroke}" stroke-width="${sw}" stroke-linecap="round" ${dash} />`
+      `<line x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}" stroke="${edgeColor}" stroke-width="${edgeSw}" stroke-linecap="round" ${dash} />`
     );
+  }
+  for (const v of verts) {
+    if (v.color || v.size) {
+      lines.push(
+        `<circle cx="${v.x}" cy="${v.y}" r="${v.size || Math.max(3.5, sw * 1.2)}" fill="${v.color || stroke}" />`
+      );
+    }
   }
   return lines.join('\n');
 }

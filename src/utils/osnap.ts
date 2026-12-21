@@ -6,7 +6,7 @@ import {
   SnapType,
 } from '../types/inkboard';
 import { dist, distToSegment } from './geometry';
-import { getEllipseBasisFromControl, isSpatialShapeType } from './geometry3d';
+import { getEllipseBasisFromControl, hasEditableVertices } from './geometry3d';
 
 export interface EllipseSnapInfo {
   cx: number;
@@ -127,7 +127,7 @@ function getShapeSegmentsAndPoints(shape: ShapeItem): {
     }
   };
 
-  if (isSpatialShapeType(shape.shapeType) && shape.vertices && shape.vertices.length > 0) {
+  if (hasEditableVertices(shape) && shape.vertices) {
     const verts = shape.vertices;
     if (shape.shapeType === 'sphere3d' && verts.length >= 3) {
       const [center, rim] = verts;

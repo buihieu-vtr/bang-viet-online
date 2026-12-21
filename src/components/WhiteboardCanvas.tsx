@@ -28,6 +28,7 @@ import {
   RulerState,
   SelectMode,
   ShapeItem,
+  ShapeSubpartSelection,
   ShapeType,
   SnapType,
   StickyItem,
@@ -56,6 +57,10 @@ import {
 } from '../utils/geometry';
 import {
   addVertexToPolygonShape,
+  canEditShapeSubparts,
+  ensureShapeEditableGeometry,
+  hasEditableVertices,
+  hitTestShapeSubpart,
   initSpatialShapeData,
   isSpatialShapeType,
   moveSpatialVertex,
@@ -244,6 +249,7 @@ type InteractionMode =
       shapeId: string;
       vertexIdx: number;
       origVertex: { x: number; y: number };
+      origGroupVertices?: { idx: number; x: number; y: number }[];
       snapshot: BoardElement[];
     };
 
@@ -326,9 +332,28 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
   const [editingDraft, setEditingDraft] = useState('');
   const [canvasSize, setCanvasSize] = useState({ width: 1200, height: 800 });
   const [renderTick, setRenderTick] = useState(0);
-  const [selMenu, setSelMenu] = useState<null | 'strokeColor' | 'fillColor' | 'size'>(null);
+  const [selMenu, setSelMenu] = useState<
+    null | 'strokeColor' | 'fillColor' | 'size' | 'subpartColor'
+  >(null);
+  const [subpartSel, setSubpartSel] = useState<ShapeSubpartSelection | null>(null);
+  const subpartSelRef = useRef<ShapeSubpartSelection | null>(null);
   const [osnapMenu, setOsnapMenu] = useState<{ x: number; y: number } | null>(null);
   const osnapMenuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    subpartSelRef.current = subpartSel;
+  }, [subpartSel]);
+
+  useEffect(() => {
+    if (
+      activeTool !== 'select' ||
+      !subpartSel ||
+      selectedIds.length !== 1 ||
+      selectedIds[0] !== subpartSel.shapeId
+    ) {
+      if (subpartSel) setSubpartSel(null);
+    }
+  }, [activeTool, selectedIds, subpartSel]);
 
   useEffect(() => {
     cropRegionRef.current = cropRegion;
@@ -573,6 +598,18 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
         setSpacePressed(true);
       }
       if ((e.key === 'Delete' || e.key === 'Backspace') && selectedIds.length > 0) {
+        if (subpartSelRef.current && subpartSelRef.current.edges.length > 0) {
+          e.preventDefault();
+          const sp = subpartSelRef.current;
+          const next = page.elements.map((el) => {
+            if (el.id !== sp.shapeId || el.type !== 'shape' || !el.edges) return el;
+            const remaining = el.edges.filter((_, idx) => !sp.edges.includes(idx));
+            return { ...el, edges: remaining };
+          });
+          onCommitPageElements(page.id, next);
+          setSubpartSel(sp.vertices.length > 0 ? { ...sp, edges: [] } : null);
+          return;
+        }
         e.preventDefault();
         const next = page.elements.filter((el) => !selectedIds.includes(el.id));
         onCommitPageElements(page.id, next);
@@ -583,6 +620,11 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
         onOsnapChange((prev) => ({ ...prev, enabled: !prev.enabled, oneShot: null }));
       }
       if (e.key === 'Escape') {
+        if (subpartSelRef.current) {
+          setSubpartSel(null);
+          setSelMenu(null);
+          return;
+        }
         onSelectedIdsChange([]);
         setEditingText(null);
         setOsnapMenu(null);
@@ -791,7 +833,12 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
       (activeTool === 'pen' || activeTool === 'pencil' || activeTool === 'highlighter');
     const hasLaser = laserPointsRef.current.length > 0;
 
-    if (!liveDraw && !liveSh && !osnapHit && !magGuide && !lasso && !boxRect && !activeCrop && !(activeTool === 'eraser' && curWorld) && !(isPenHover && curWorld) && !hasLaser) {
+    const activeSubpart = subpartSelRef.current;
+    const hasSubpart = Boolean(
+      activeSubpart && (activeSubpart.vertices.length > 0 || activeSubpart.edges.length > 0)
+    );
+
+    if (!liveDraw && !liveSh && !osnapHit && !magGuide && !lasso && !boxRect && !activeCrop && !hasSubpart && !(activeTool === 'eraser' && curWorld) && !(isPenHover && curWorld) && !hasLaser) {
       return;
     }
 
@@ -1005,6 +1052,56 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
       ctx.restore();
     }
 
+    if (activeTool === 'select' && activeSubpart && (activeSubpart.vertices.length > 0 || activeSubpart.edges.length > 0)) {
+      const targetShape = displayedActiveElements.find(
+        (el): el is ShapeItem => el.id === activeSubpart.shapeId && el.type === 'shape'
+      );
+      if (targetShape && targetShape.vertices && targetShape.vertices.length > 0) {
+        ctx.save();
+        ctx.translate(activeOffsetX, activeOffsetY);
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+
+        // Highlight selected edges
+        if (targetShape.edges) {
+          for (const eIdx of activeSubpart.edges) {
+            const edge = targetShape.edges[eIdx];
+            if (!edge) continue;
+            const a = targetShape.vertices[edge.a];
+            const b = targetShape.vertices[edge.b];
+            if (!a || !b) continue;
+            ctx.beginPath();
+            ctx.moveTo(a.x, a.y);
+            ctx.lineTo(b.x, b.y);
+            ctx.strokeStyle = 'rgba(245, 158, 11, 0.45)';
+            ctx.lineWidth = Math.max(10 / viewport.zoom, (edge.width ?? targetShape.strokeWidth) + 8 / viewport.zoom);
+            ctx.stroke();
+
+            ctx.beginPath();
+            ctx.moveTo(a.x, a.y);
+            ctx.lineTo(b.x, b.y);
+            ctx.strokeStyle = '#F59E0B';
+            ctx.lineWidth = Math.max(2.5 / viewport.zoom, (edge.width ?? targetShape.strokeWidth) * 0.9);
+            ctx.stroke();
+          }
+        }
+
+        // Highlight selected vertices
+        for (const vIdx of activeSubpart.vertices) {
+          const v = targetShape.vertices[vIdx];
+          if (!v) continue;
+          ctx.beginPath();
+          ctx.arc(v.x, v.y, 11 / viewport.zoom, 0, Math.PI * 2);
+          ctx.fillStyle = 'rgba(245, 158, 11, 0.25)';
+          ctx.fill();
+          ctx.lineWidth = 2.2 / viewport.zoom;
+          ctx.strokeStyle = '#F59E0B';
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+    }
+
     if (hasLaser) {
       renderLaserTrail(ctx, laserPointsRef.current, performance.now());
     }
@@ -1020,6 +1117,10 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
     eraserSize,
     activePenSlot,
     cropRegion,
+    subpartSel,
+    displayedActiveElements,
+    activeOffsetX,
+    activeOffsetY,
   ]);
 
   const drawOverlayRef = useRef(drawOverlay);
@@ -1433,7 +1534,78 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
         return;
       }
 
-      if (targetPage.id === page.id && selectionBBox && selectedIds.length > 0) {
+      // Shift + Left-Click: Select / multi-select sub-parts (edges & vertices) of a shape
+      if (e.shiftKey && e.button === 0) {
+        const candidates: ShapeItem[] = [];
+        if (subpartSelRef.current) {
+          const spEl = targetPage.elements.find(
+            (el): el is ShapeItem =>
+              el.id === subpartSelRef.current?.shapeId && el.type === 'shape'
+          );
+          if (spEl) candidates.push(spEl);
+        }
+        if (selectedIds.length === 1 && targetPage.id === page.id) {
+          const selEl = targetPage.elements.find(
+            (el): el is ShapeItem =>
+              el.id === selectedIds[0] &&
+              el.type === 'shape' &&
+              !candidates.some((c) => c.id === el.id)
+          );
+          if (selEl) candidates.push(selEl);
+        }
+        for (const el of [...targetPage.elements].reverse()) {
+          if (
+            el.type === 'shape' &&
+            canEditShapeSubparts(el) &&
+            !candidates.some((c) => c.id === el.id)
+          ) {
+            candidates.push(el);
+          }
+        }
+
+        for (const cand of candidates) {
+          const subpart = hitTestShapeSubpart(cand, localPt, viewport.zoom);
+          if (subpart) {
+            if (targetPage.id !== page.id) onSelectPage(targetPage.id);
+            let nextShape = cand;
+            if (!hasEditableVertices(cand)) {
+              nextShape = ensureShapeEditableGeometry(cand);
+              onCommitPageElements(
+                targetPage.id,
+                targetPage.elements.map((el) => (el.id === cand.id ? nextShape : el))
+              );
+            }
+            onSelectedIdsChange([cand.id]);
+            setSubpartSel((prev) => {
+              const base: ShapeSubpartSelection =
+                prev && prev.shapeId === cand.id
+                  ? prev
+                  : { shapeId: cand.id, vertices: [], edges: [] };
+              if (subpart.kind === 'vertex') {
+                const exists = base.vertices.includes(subpart.index);
+                const vertices = exists
+                  ? base.vertices.filter((i) => i !== subpart.index)
+                  : [...base.vertices, subpart.index];
+                return vertices.length === 0 && base.edges.length === 0
+                  ? null
+                  : { ...base, vertices };
+              } else {
+                const exists = base.edges.includes(subpart.index);
+                const edges = exists
+                  ? base.edges.filter((i) => i !== subpart.index)
+                  : [...base.edges, subpart.index];
+                return edges.length === 0 && base.vertices.length === 0
+                  ? null
+                  : { ...base, edges };
+              }
+            });
+            setSelMenu(null);
+            return;
+          }
+        }
+      }
+
+      if (targetPage.id === page.id && selectionBBox && selectedIds.length > 0 && !e.shiftKey) {
         if (
           localPt.x >= selectionBBox.x &&
           localPt.x <= selectionBBox.x + selectionBBox.width &&
@@ -1460,11 +1632,15 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
 
       if (hit) {
         if (e.shiftKey && targetPage.id === page.id) {
+          setSubpartSel(null);
           const exists = selectedIds.includes(hit.id);
           onSelectedIdsChange(
             exists ? selectedIds.filter((id) => id !== hit.id) : [...selectedIds, hit.id]
           );
         } else {
+          if (subpartSelRef.current && subpartSelRef.current.shapeId !== hit.id) {
+            setSubpartSel(null);
+          }
           onSelectedIdsChange([hit.id]);
         }
         interactionRef.current = {
@@ -1480,6 +1656,7 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
         return;
       }
 
+      setSubpartSel(null);
       if (selectedIds.length > 0) {
         onSelectedIdsChange([]);
       }
@@ -2246,13 +2423,27 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
           }
         }
       }
+      const groupDx = targetPt.x - mode.origVertex.x;
+      const groupDy = targetPt.y - mode.origVertex.y;
       setLiveElements({
         pageId: mode.pageId,
-        items: mode.snapshot.map((el) =>
-          el.id === mode.shapeId && el.type === 'shape'
-            ? moveSpatialVertex(el, mode.vertexIdx, targetPt)
-            : el
-        ),
+        items: mode.snapshot.map((el) => {
+          if (el.id !== mode.shapeId || el.type !== 'shape') return el;
+          if (mode.origGroupVertices && mode.origGroupVertices.length > 1 && el.vertices) {
+            const nextVerts = [...el.vertices];
+            for (const gv of mode.origGroupVertices) {
+              if (nextVerts[gv.idx]) {
+                nextVerts[gv.idx] = {
+                  ...nextVerts[gv.idx],
+                  x: gv.x + groupDx,
+                  y: gv.y + groupDy,
+                };
+              }
+            }
+            return withRecomputedSpatialBBox({ ...el, vertices: nextVerts });
+          }
+          return moveSpatialVertex(el, mode.vertexIdx, targetPt);
+        }),
       });
       drawOverlay();
     }
@@ -3212,8 +3403,267 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
           );
         })()}
 
+      {/* Sub-Part (Edges & Vertices) Multi-Selection Style Toolbar */}
+      {activeTool === 'select' &&
+        !editingText &&
+        subpartSel &&
+        (subpartSel.vertices.length > 0 || subpartSel.edges.length > 0) && (() => {
+          const spShape = displayedActiveElements.find(
+            (el): el is ShapeItem => el.id === subpartSel.shapeId && el.type === 'shape'
+          );
+          if (!spShape || !spShape.vertices) return null;
+
+          const firstEdge =
+            subpartSel.edges.length > 0 && spShape.edges
+              ? spShape.edges[subpartSel.edges[0]]
+              : undefined;
+          const firstVert =
+            subpartSel.vertices.length > 0
+              ? spShape.vertices[subpartSel.vertices[0]]
+              : undefined;
+          const currentSpColor =
+            firstEdge?.color ?? firstVert?.color ?? spShape.strokeColor;
+          const currentSpLineStyle: StrokeStyle =
+            firstEdge?.lineStyle ?? (firstEdge?.hidden ? 'dashed' : spShape.lineStyle || 'solid');
+          const currentSpWidth = firstEdge?.width ?? spShape.strokeWidth;
+          const currentSpVertSize = firstVert?.size ?? Math.max(4, spShape.strokeWidth * 1.25);
+
+          const updateSubpartShape = (updater: (s: ShapeItem) => ShapeItem) => {
+            onCommitPageElements(
+              page.id,
+              page.elements.map((el) =>
+                el.id === spShape.id && el.type === 'shape' ? updater(el) : el
+              )
+            );
+          };
+
+          const applySubpartColor = (hex: string) => {
+            updateSubpartShape((s) => ({
+              ...s,
+              edges: s.edges?.map((ed, idx) =>
+                subpartSel.edges.includes(idx) ? { ...ed, color: hex } : ed
+              ),
+              vertices: s.vertices?.map((v, idx) =>
+                subpartSel.vertices.includes(idx) ? { ...v, color: hex } : v
+              ),
+            }));
+          };
+
+          const applySubpartLineStyle = (st: StrokeStyle) => {
+            updateSubpartShape((s) => ({
+              ...s,
+              edges: s.edges?.map((ed, idx) =>
+                subpartSel.edges.includes(idx)
+                  ? { ...ed, lineStyle: st, hidden: st === 'dashed' }
+                  : ed
+              ),
+            }));
+          };
+
+          const applySubpartSizeDelta = (delta: number) => {
+            updateSubpartShape((s) => ({
+              ...s,
+              edges: s.edges?.map((ed, idx) =>
+                subpartSel.edges.includes(idx)
+                  ? {
+                      ...ed,
+                      width: Math.max(1, Math.min(20, Number(((ed.width ?? s.strokeWidth) + delta).toFixed(1)))),
+                    }
+                  : ed
+              ),
+              vertices: s.vertices?.map((v, idx) =>
+                subpartSel.vertices.includes(idx)
+                  ? {
+                      ...v,
+                      size: Math.max(2, Math.min(18, Number(((v.size ?? Math.max(4, s.strokeWidth * 1.25)) + delta).toFixed(1)))),
+                    }
+                  : v
+              ),
+            }));
+          };
+
+          const resetSubpartStyle = () => {
+            updateSubpartShape((s) => ({
+              ...s,
+              edges: s.edges?.map((ed, idx) =>
+                subpartSel.edges.includes(idx)
+                  ? { a: ed.a, b: ed.b, hidden: ed.hidden }
+                  : ed
+              ),
+              vertices: s.vertices?.map((v, idx) =>
+                subpartSel.vertices.includes(idx)
+                  ? { x: v.x, y: v.y, ...(v.label ? { label: v.label } : {}) }
+                  : v
+              ),
+            }));
+          };
+
+          const deleteSelectedEdges = () => {
+            updateSubpartShape((s) => ({
+              ...s,
+              edges: (s.edges || []).filter((_, idx) => !subpartSel.edges.includes(idx)),
+            }));
+            setSubpartSel((prev) =>
+              prev && prev.vertices.length > 0 ? { ...prev, edges: [] } : null
+            );
+          };
+
+          const partsLabel = [
+            subpartSel.edges.length > 0 ? `${subpartSel.edges.length} cạnh` : '',
+            subpartSel.vertices.length > 0 ? `${subpartSel.vertices.length} đỉnh` : '',
+          ]
+            .filter(Boolean)
+            .join(' · ');
+
+          return (
+            <div
+              onPointerDown={(e) => e.stopPropagation()}
+              className={`absolute ${
+                isCompact ? 'top-11' : 'top-3'
+              } left-1/2 -translate-x-1/2 z-30 max-w-[calc(100%-16px)] flex flex-wrap items-center justify-center gap-1 px-2.5 py-1.5 rounded-xl bg-amber-50/95 dark:bg-[#1F1B14]/95 backdrop-blur-md border border-amber-400/70 dark:border-amber-500/60 shadow-lg select-none`}
+            >
+              <span className="px-1.5 py-0.5 rounded-md bg-amber-500/20 text-amber-800 dark:text-amber-300 text-[11px] font-semibold">
+                {partsLabel}
+              </span>
+
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() => setSelMenu((m) => (m === 'subpartColor' ? null : 'subpartColor'))}
+                  title="Đổi màu các cạnh/đỉnh đang chọn"
+                  className={`h-7 px-2 rounded-lg flex items-center gap-1.5 text-[11px] font-medium cursor-pointer border transition-colors ${
+                    selMenu === 'subpartColor'
+                      ? 'border-amber-500 bg-amber-500/15 text-amber-800 dark:text-amber-200'
+                      : 'border-amber-300/70 dark:border-amber-700/60 text-slate-700 dark:text-slate-200 hover:bg-white/70 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  <span
+                    className="w-3.5 h-3.5 rounded-full border border-black/20 shrink-0"
+                    style={{ backgroundColor: currentSpColor }}
+                  />
+                  <span>Màu</span>
+                </button>
+                {selMenu === 'subpartColor' && (
+                  <div className="absolute left-0 top-9 z-40 w-[264px] p-3 rounded-2xl bg-white dark:bg-[#1B1F27] border border-slate-200 dark:border-slate-700 shadow-2xl">
+                    <ColorPalettePicker
+                      label={`Màu (${partsLabel})`}
+                      color={currentSpColor}
+                      onChange={applySubpartColor}
+                      customColors={customColors}
+                      onAddCustomColor={onAddCustomColor}
+                      onRemoveCustomColor={onRemoveCustomColor}
+                    />
+                  </div>
+                )}
+              </div>
+
+              {subpartSel.edges.length > 0 && (
+                <div className="flex items-center gap-0.5 p-0.5 rounded-lg bg-white/70 dark:bg-slate-800">
+                  {(['solid', 'dashed', 'dotted'] as StrokeStyle[]).map((st) => (
+                    <button
+                      key={st}
+                      type="button"
+                      onClick={() => applySubpartLineStyle(st)}
+                      className={`h-6 px-1.5 rounded-md text-[11px] font-medium cursor-pointer transition-colors ${
+                        currentSpLineStyle === st
+                          ? 'bg-amber-500 text-white shadow-xs'
+                          : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700'
+                      }`}
+                    >
+                      {st === 'solid' ? 'Liền' : st === 'dashed' ? 'Đứt' : 'Chấm'}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              <div className="flex items-center gap-0.5 border border-amber-300/70 dark:border-amber-700/60 rounded-lg px-1 h-7">
+                <button
+                  type="button"
+                  onClick={() => applySubpartSizeDelta(-1)}
+                  title="Giảm cỡ"
+                  className="w-5 h-5 rounded flex items-center justify-center text-slate-700 dark:text-slate-200 hover:bg-white/70 dark:hover:bg-slate-700 cursor-pointer"
+                >
+                  <Minus className="w-3 h-3" />
+                </button>
+                <span className="px-1 text-[11px] font-mono-tabular font-semibold text-slate-700 dark:text-slate-200">
+                  {Math.round(subpartSel.edges.length > 0 ? currentSpWidth : currentSpVertSize)}px
+                </span>
+                <button
+                  type="button"
+                  onClick={() => applySubpartSizeDelta(1)}
+                  title="Tăng cỡ"
+                  className="w-5 h-5 rounded flex items-center justify-center text-slate-700 dark:text-slate-200 hover:bg-white/70 dark:hover:bg-slate-700 cursor-pointer"
+                >
+                  <Plus className="w-3 h-3" />
+                </button>
+              </div>
+
+              {subpartSel.vertices.length === 1 && subpartSel.edges.length === 0 && (
+                <div className="flex items-center gap-1 pl-1 border-l border-amber-300/70 dark:border-amber-700/60">
+                  <input
+                    type="text"
+                    maxLength={4}
+                    value={firstVert?.label || ''}
+                    placeholder="Tên"
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      updateSubpartShape((s) => ({
+                        ...s,
+                        spatialMeta: s.spatialMeta
+                          ? { ...s.spatialMeta, showLabels: true }
+                          : { kind: 'tetrahedron', showLabels: true },
+                        vertices: s.vertices?.map((v, idx) =>
+                          idx === subpartSel.vertices[0] ? { ...v, label: val } : v
+                        ),
+                      }));
+                    }}
+                    title="Đổi tên đỉnh"
+                    className="w-11 h-6 px-1.5 rounded-md border border-amber-300 dark:border-amber-700 bg-white dark:bg-slate-900 text-[11px] font-semibold text-center text-slate-800 dark:text-slate-100 outline-none focus:ring-1 focus:ring-amber-500"
+                  />
+                </div>
+              )}
+
+              {subpartSel.edges.length > 0 && (
+                <button
+                  type="button"
+                  onClick={deleteSelectedEdges}
+                  title="Xóa các cạnh đang chọn (Delete)"
+                  className="h-7 px-2 rounded-lg text-[11px] font-medium text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/50 flex items-center gap-1 cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Xóa cạnh</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={resetSubpartStyle}
+                title="Đặt lại về kiểu mặc định của hình"
+                className="h-7 px-1.5 rounded-lg text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:bg-white/70 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                Mặc định
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setSubpartSel(null);
+                  setSelMenu(null);
+                }}
+                title="Thoát chọn cạnh/đỉnh (Esc)"
+                className="w-7 h-7 rounded-lg flex items-center justify-center text-slate-500 hover:bg-white/70 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          );
+        })()}
+
       {/* Selection Style & Actions Floating Toolbar (viewport-safe top center) */}
-      {activeTool === 'select' && selectedElements.length > 0 && !editingText && (
+      {activeTool === 'select' &&
+        selectedElements.length > 0 &&
+        !editingText &&
+        !(subpartSel && (subpartSel.vertices.length > 0 || subpartSel.edges.length > 0)) && (
         <div
           onPointerDown={(e) => e.stopPropagation()}
           className={`absolute ${
@@ -3623,7 +4073,7 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
         </div>
       )}
 
-      {/* Draggable 3D / Spatial Vertex Handles */}
+      {/* Draggable 3D / Spatial / Edited 2D Vertex Handles (Shift+Click to multi-select) */}
       {activeTool === 'select' &&
         !editingText &&
         selectedElements.length === 1 &&
@@ -3635,12 +4085,49 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
               const sx = (v.x + activeOffsetX) * viewport.zoom + viewport.offsetX;
               const sy = (v.y + activeOffsetY) * viewport.zoom + viewport.offsetY;
               const targetShape = selectedElements[0] as ShapeItem;
+              const isVertSelected = Boolean(
+                subpartSel &&
+                  subpartSel.shapeId === targetShape.id &&
+                  subpartSel.vertices.includes(idx)
+              );
               return (
                 <div
                   key={`${targetShape.id}-v-${idx}`}
                   onPointerDown={(e) => {
                     e.stopPropagation();
+                    if (e.shiftKey && e.button === 0) {
+                      setSubpartSel((prev) => {
+                        const base: ShapeSubpartSelection =
+                          prev && prev.shapeId === targetShape.id
+                            ? prev
+                            : { shapeId: targetShape.id, vertices: [], edges: [] };
+                        const exists = base.vertices.includes(idx);
+                        const vertices = exists
+                          ? base.vertices.filter((i) => i !== idx)
+                          : [...base.vertices, idx];
+                        return vertices.length === 0 && base.edges.length === 0
+                          ? null
+                          : { ...base, vertices };
+                      });
+                      setSelMenu(null);
+                      return;
+                    }
                     osnapCandidateRef.current = null;
+                    const activeSp = subpartSelRef.current;
+                    const groupVertices =
+                      activeSp &&
+                      activeSp.shapeId === targetShape.id &&
+                      activeSp.vertices.includes(idx) &&
+                      activeSp.vertices.length > 1 &&
+                      targetShape.vertices
+                        ? activeSp.vertices
+                            .map((vIdx) => ({
+                              idx: vIdx,
+                              x: targetShape.vertices![vIdx]?.x ?? 0,
+                              y: targetShape.vertices![vIdx]?.y ?? 0,
+                            }))
+                            .filter((gv) => targetShape.vertices![gv.idx])
+                        : undefined;
                     interactionRef.current = {
                       type: 'dragVertex',
                       pageId: page.id,
@@ -3649,14 +4136,19 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
                       shapeId: targetShape.id,
                       vertexIdx: idx,
                       origVertex: { x: v.x, y: v.y },
+                      origGroupVertices: groupVertices,
                       snapshot: page.elements,
                     };
                     setLiveElements({ pageId: page.id, items: page.elements });
                     canvasRef.current?.setPointerCapture(e.pointerId);
                   }}
-                  title={`Kéo chỉnh đỉnh ${v.label || idx + 1} (giữ Shift để khóa góc 45°)`}
+                  title={`Kéo đỉnh ${v.label || idx + 1} · Giữ Shift + Nhấn để chọn nhiều đỉnh/cạnh`}
                   style={{ left: sx, top: sy }}
-                  className="pointer-events-auto absolute -translate-x-1/2 -translate-y-1/2 w-3.5 h-3.5 rounded-full bg-emerald-500 border-2 border-white shadow-md cursor-move hover:scale-125 transition-transform flex items-center justify-center"
+                  className={`pointer-events-auto absolute -translate-x-1/2 -translate-y-1/2 w-3.5 h-3.5 rounded-full border-2 border-white shadow-md cursor-move hover:scale-125 transition-transform flex items-center justify-center ${
+                    isVertSelected
+                      ? 'bg-amber-500 ring-2 ring-blue-600 scale-125'
+                      : 'bg-emerald-500'
+                  }`}
                 >
                   <span className="w-1 h-1 rounded-full bg-white pointer-events-none" />
                 </div>
